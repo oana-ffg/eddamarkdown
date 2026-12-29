@@ -1,0 +1,61 @@
+# How EddaMarkdown works
+
+EddaMarkdown is a small Markdown editor for macOS and Windows. Low disk use and low memory use come before features. Each app uses its platform's own text editor and windows, with no web view. `core/` holds what must behave the same on both: Markdown analysis and file access.
+
+## Window
+
+- One window: a folder sidebar on the left and one open document on the right.
+- The sidebar shows each project folder as a top-level row, with subfolders first and then files, sorted the way the system's file manager sorts them. A folder's contents are read when it is expanded and dropped when it is collapsed.
+- It lists Markdown files (`md`, `markdown`, `mdown`, `mkd`) and `txt` files. It skips hidden entries and does not follow links to folders.
+- The sidebar follows changes other programs make on disk, for expanded folders only.
+- A quick-open box (⌘P / Ctrl+P) finds files by name across all project folders. It scans in the background when opened and frees the list when closed.
+- The window title is the file name. An unsaved document is marked the way the platform does it.
+
+## Settings
+
+Stored as JSON in `~/Library/Application Support/EddaMarkdown/settings.json` or `%APPDATA%\EddaMarkdown\settings.json`:
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `folders` | Project folders to load at startup, as absolute paths | `[]` |
+| `theme` | `system`, `dark` or `light` | `system` |
+| `fontSize` | Body text size in points | `15` |
+| `reopenLast` | Reopen the last document at startup | `true` |
+| `lastFile` | The last open document | none |
+
+The app edits this file through Settings (⌘, / Ctrl+,), where folders can be added, removed and reordered. A folder that is missing at startup, such as one on an unplugged drive, stays in the list and is shown as unavailable. If the file cannot be read, the app says so, leaves it untouched and runs with defaults without saving over it.
+
+## Editing
+
+The document is always the real Markdown source. Styling never changes the text, the undo history or the clipboard: copying copies the source.
+
+- `Marker` ranges are hidden unless the caret or selection touches a line they are on.
+- Headings are larger and bold. Strong, emphasis, strikethrough and code are styled in place. Code uses the system's monospaced font on a subtle background that spans the full width for blocks.
+- `QuoteMarker` ranges become a vertical bar per level on lines without the caret.
+- Bullets are drawn as `•` and tasks as a checkbox, on lines without the caret. Clicking the checkbox toggles the one character between the brackets as a normal, undoable edit.
+- Rules are drawn as a horizontal line. Frontmatter is dimmed and monospaced.
+- A table is drawn as a grid in place of its source while no caret or selection touches it. Clicking a cell puts the caret in that cell's source and shows the source. Cells wrap, honour alignment, and style their inline content. The grid never makes the document scroll sideways.
+- An image on a local path is drawn below its source line, scaled down to fit. Remote images are not loaded.
+- ⌘-click or Ctrl+click opens a link. `http`, `https` and `mailto` links open in the default app. A relative link to a Markdown or text file opens in the editor. Any other local file is revealed in the file manager and never launched.
+- ⌘B, ⌘I and ⌘K (Ctrl on Windows) wrap the selection in `**`, `*` and a link. Return continues a list or quote, and ends it on an empty item. Find is the platform's own.
+
+## Files
+
+- The app saves by itself one second after the last edit, when the document changes, when the app loses focus and when it closes. ⌘S / Ctrl+S saves at once.
+- Only the text the user typed changes. Line endings, a byte order mark, trailing spaces and the final line break stay as they were. New lines use the document's existing line ending.
+- `edda_write` refuses to replace a file that another program changed. If there are no unsaved edits, the app loads the new version and keeps the caret and scroll position. If there are, it stops saving that document and asks: keep mine, load theirs, or save mine as a copy next to it.
+- A save that fails stays visible in the window until it succeeds, and the text stays in the editor. The app does not switch documents or quit over unsaved text without asking.
+- A file that is not UTF-8 text is not opened, and the app says why.
+- Deleting moves a file to the Trash or Recycle Bin after a confirmation.
+
+## Budgets
+
+Measured with a 300 KB document open, five seconds after startup:
+
+| | macOS | Windows |
+| --- | --- | --- |
+| Installed size | under 5 MB | under 5 MB |
+| Memory | under 60 MB physical footprint | under 80 MB private bytes |
+| Typing | under 16 ms per key | under 16 ms per key |
+
+The Windows app targets .NET Framework 4.8, which Windows 10 and 11 include, so there is no runtime to install.

@@ -1,0 +1,6 @@
+/target/
+/mac/build/
+/mac/*.xcodeproj/
+/windows/**/bin/
+/windows/**/obj/
+.DS_Store
