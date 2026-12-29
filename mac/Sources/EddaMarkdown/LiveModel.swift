@@ -92,6 +92,18 @@ final class LiveModel {
         }
     }
 
+    /// Shows the source where the text was edited, because the caret follows. The lines that showed it
+    /// before still do, until the selection has settled and they are laid out again.
+    func reveal(afterEdit range: NSRange, delta: Int, in text: NSString) {
+        let caret = NSRange(location: NSMaxRange(range), length: 0)
+        guard revealed.length > 0 else { return revealed = lines(touching: caret, in: text) }
+        let oldEnd = NSMaxRange(range) - delta
+        func moved(_ place: Int) -> Int { place >= oldEnd ? place + delta : min(place, range.location) }
+        let before = NSRange(location: moved(revealed.location), length: 0)
+        let after = NSRange(location: moved(NSMaxRange(revealed)), length: 0)
+        revealed = lines(touching: [before, after].reduce(caret, NSUnionRange), in: text)
+    }
+
     func isRevealed(_ range: NSRange) -> Bool {
         NSIntersectionRange(range, revealed).length > 0
     }
@@ -227,5 +239,16 @@ extension Array {
             if predicate(self[middle]) { high = middle } else { low = middle + 1 }
         }
         return low
+    }
+}
+
+extension NSRange {
+    /// The parts of this range that are not in another one.
+    func subtracting(_ other: NSRange) -> [NSRange] {
+        guard let shared = intersection(other), shared.length > 0 else { return length > 0 ? [self] : [] }
+        return [
+            NSRange(location: location, length: shared.location - location),
+            NSRange(location: NSMaxRange(shared), length: NSMaxRange(self) - NSMaxRange(shared)),
+        ].filter { $0.length > 0 }
     }
 }

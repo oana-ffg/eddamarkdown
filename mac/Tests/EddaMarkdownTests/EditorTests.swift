@@ -279,6 +279,72 @@ final class EditorTests: XCTestCase {
         XCTAssertNil(editor.task(at: NSPoint(x: left + 300, y: rects[3].minY + 8)))
     }
 
+    func testTheOldCaretLineHidesItsSyntaxAfterAnEditElsewhere() throws {
+        let editor = editor("**one**\n\n\n\nend")
+        editor.setSelectedRange(NSRange(location: 3, length: 0))
+        let manager = try layOut(editor)
+        XCTAssertFalse(manager.propertyForGlyph(at: 1).contains(.null))
+        // Undo and redo change text away from the caret like this.
+        editor.perform(Edits.insert("x", over: NSRange(location: editor.text.length, length: 0)))
+        _ = try layOut(editor)
+        XCTAssertTrue(manager.propertyForGlyph(at: 1).contains(.null))
+    }
+
+    func testTextStaysInPlaceWhenTheCaretLeavesALine() throws {
+        let editor = editor("intro\n\n- [ ] task\n\nlast")
+        let manager = try layOut(editor)
+        let last = manager.glyphIndexForCharacter(at: editor.text.length - 1)
+        let place = manager.lineFragmentRect(forGlyphAt: last, effectiveRange: nil, withoutAdditionalLayout: true)
+        editor.toggle(try XCTUnwrap(editor.model.analysis.spans.first { $0.type == 11 }))
+        editor.setSelectedRange(NSRange(location: editor.text.length, length: 0))
+        XCTAssertEqual(manager.lineFragmentRect(forGlyphAt: last, effectiveRange: nil, withoutAdditionalLayout: true), place)
+    }
+
+    /// Gives a click to the view under it. The window itself ignores events while it is not on screen.
+    private func click(_ point: NSPoint, in editor: EditorView, _ modifiers: NSEvent.ModifierFlags = []) throws {
+        window.setContentSize(NSSize(width: 760, height: 600))
+        let place = editor.convert(point, to: nil)
+        let content = try XCTUnwrap(window.contentView)
+        let target = try XCTUnwrap(content.hitTest(try XCTUnwrap(content.superview).convert(place, from: nil)))
+        for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: place, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            // Handling the press waits for the release, so that one goes first.
+            if type == .leftMouseUp { NSApp.postEvent(event, atStart: false) } else { target.mouseDown(with: event) }
+        }
+        // Checkboxes and links do not wait for it.
+        while NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .eventTracking, dequeue: true) != nil {}
+    }
+
+    func testClicksReachCheckboxesLinksCellsAndText() throws {
+        _ = NSApplication.shared
+        let editor = editor("intro\n\n- [ ] task\n\nsee [x](https://a.dev)\n\n|a|b|\n|-|-|\n|one|two|\n\nlast line")
+        let lines = try fragments(editor)
+        let left = lines[0].minX + 5
+        var followed: [Link] = []
+        editor.onFollow = { followed.append($0) }
+        func point(_ line: Int, _ x: CGFloat) -> NSPoint { NSPoint(x: left + x, y: lines[line].minY + 9) }
+
+        try click(point(2, 6), in: editor)
+        XCTAssertTrue(editor.string.contains("- [x] task"))
+        XCTAssertEqual(editor.selectedRange().location, 0, "the caret stays, so the box stays a box")
+
+        let see = ("see " as NSString).size(withAttributes: editor.theme.attributes).width
+        try click(point(4, see + 3), in: editor, .command)
+        XCTAssertEqual(followed, [.web(URL(string: "https://a.dev")!)])
+
+        try click(point(8, 12), in: editor)
+        let text = editor.string as NSString
+        XCTAssertEqual(editor.selectedRange().location, NSMaxRange(text.range(of: "one")))
+        XCTAssertNil(editor.cell(at: point(8, 12)), "the table shows its source now")
+
+        let end = try XCTUnwrap(try fragments(editor).last)
+        try click(NSPoint(x: end.minX + 300, y: end.midY), in: editor)
+        XCTAssertEqual(editor.selectedRange().location, text.length)
+        XCTAssertEqual(followed.count, 1)
+    }
+
     func testAllSelectionsShowTheirSource() throws {
         let editor = editor("**a**\n**b**\n**c**\n\nend")
         editor.setSelectedRanges([NSRange(location: 2, length: 1), NSRange(location: 14, length: 1)].map(NSValue.init), affinity: .downstream, stillSelecting: false)

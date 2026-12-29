@@ -353,6 +353,70 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(try text(url), "a🐈b")
     }
 
+    /// An answer is about the version on the screen. If that one is gone, the old one needs a new answer too.
+    func testAnAnswerDoesNotCoverTheVersionBeforeIt() throws {
+        for way in ["at once", "after it was gone", "after it was not text"] {
+            let (note, url) = try opened("base")
+            type("mine ", into: note)
+            _ = try file("note.md", "theirs")
+            XCTAssertFalse(note.save())
+            switch way {
+            case "after it was gone": try FileManager.default.removeItem(at: url)
+            case "after it was not text": try Data([0xFF]).write(to: url)
+            default: _ = try file("note.md", "base")
+            }
+            note.keepMine()
+            _ = try file("note.md", "base")
+            note.checkDisk()
+            XCTAssertTrue(isConflict(note), way)
+            waitForAutosave()
+            XCTAssertFalse(note.save(), way)
+            XCTAssertEqual(try text(url), "base", way)
+            note.keepMine()
+            // While it could not be read, the question was still about their version.
+            if way == "after it was not text" {
+                XCTAssertEqual(try text(url), "base", way)
+                note.keepMine()
+            }
+            XCTAssertEqual(try text(url), "mine base", way)
+        }
+    }
+
+    func testANoteDeletedAMomentAgoIsNotLeft() throws {
+        let (note, url) = try opened("base")
+        try FileManager.default.removeItem(at: url)
+        XCTAssertFalse(note.save())
+        XCTAssertEqual(note.status.question, .missing)
+    }
+
+    func testAFailedCopyStaysReportedWhileTheFileCanBeRead() throws {
+        let (note, _) = try opened("base")
+        type("mine ", into: note)
+        _ = try file("note.md", "theirs")
+        note.checkDisk()
+        chmod(folder.path, 0o500)
+        note.saveCopy()
+        note.checkDisk()
+        chmod(folder.path, 0o700)
+        guard case .saving = note.status.failure else { return XCTFail("\(note.status)") }
+    }
+
+    func testSavingGoesOnWhenAMissingFileIsBackAndReadable() throws {
+        let (note, url) = try opened("base")
+        type("mine ", into: note)
+        let away = folder.appending(path: "away")
+        try FileManager.default.moveItem(at: url, to: away)
+        note.checkDisk()
+        try FileManager.default.moveItem(at: away, to: url)
+        chmod(url.path, 0)
+        note.checkDisk()
+        guard case .reading = note.status.failure else { return XCTFail("\(note.status)") }
+        chmod(url.path, 0o600)
+        note.checkDisk()
+        waitForAutosave()
+        XCTAssertEqual(try text(url), "mine base")
+    }
+
     func testTheOpenFileIsKnownAfterSavingACopy() throws {
         let (note, _) = try opened("one")
         var moves: [String?] = []

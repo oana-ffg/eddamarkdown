@@ -125,8 +125,7 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
         live.editedCharacters = range
         live.forgetTables(measured: false)
         pictures.update(model.analysis, in: text, width: textWidth)
-        // The caret follows the edit, so its line shows its source right away.
-        model.revealed = model.lines(touching: NSRange(location: NSMaxRange(range), length: 0), in: text)
+        model.reveal(afterEdit: range, delta: delta, in: text)
         style(changed, in: storage)
     }
 
@@ -217,10 +216,7 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
         let new = model.lines(touching: selection, in: source)
         guard new != old else { return }
         model.revealed = new
-        for range in [old, new] {
-            guard let range = range.intersection(NSRange(location: 0, length: source.length)), range.length > 0 else { continue }
-            live.refresh(range)
-        }
+        for range in old.subtracting(new) + new.subtracting(old) { live.refresh(range) }
         needsDisplay = true
     }
 
@@ -310,6 +306,7 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
 
     override func didChangeText() {
         super.didChangeText()
+        updateRevealed()
         onEdit()
     }
 

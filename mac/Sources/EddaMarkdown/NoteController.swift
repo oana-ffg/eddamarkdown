@@ -11,12 +11,17 @@ final class NoteController {
         case missing
     }
 
+    /// Why something did not work. Being able to read the file again does not mean the text is saved.
+    enum Failure: Equatable {
+        case reading(String)
+        case saving(String)
+    }
+
     struct Status: Equatable {
         var isEdited = false
         /// Stays until the user answers or nothing is left to decide, whatever fails meanwhile.
         var question: Question?
-        /// Why the last attempt to read or save did not work.
-        var failure: String?
+        var failure: Failure?
     }
 
     let editor: EditorView
@@ -27,9 +32,10 @@ final class NoteController {
     var onStatusChange: () -> Void = {}
     /// Called with a message that the user must not miss, whatever happens to the document.
     var onRescue: (String) -> Void = { _ in }
-    /// The version on disk that the text is based on.
     private var bom = false
-    private var stamp: UInt64 = 0
+    /// The version on disk that the text is based on, which saving may replace. There is none from
+    /// a conflict until its end, so that nothing but an answer can replace anything.
+    private var known: UInt64?
     private var timer: Timer?
     /// How long after the last edit the document is saved.
     private let delay: TimeInterval
@@ -90,38 +96,34 @@ final class NoteController {
     private func catchUp() {
         timer = nil
         // Half-typed characters of an input method are not text yet.
-        if editor.hasMarkedText() { return startTimer() }
-        if status.isEdited, status.question == nil { save() } else { checkDisk() }
+        if editor.hasMarkedText() { startTimer() } else { save() }
     }
 
     /// Saves unsaved edits. Returns whether the document can go away without losing text.
     @discardableResult
     func save() -> Bool {
         editor.finishComposing()
+        // The file may be gone or back since the last look.
+        if !status.isEdited || status.question != nil { compare(isAnswer: false) }
         stopTimer()
-        if status.isEdited, status.question == nil { write(replacing: stamp) }
+        if status.isEdited, status.question == nil { write(replacing: known) }
         return !hasUnsavedText
     }
 
     private func write(replacing expected: UInt64?) {
         guard let url else { return }
-        let isAnswer = status.question != nil
         do {
-            stamp = try FileContent.write(editor.text, bom: bom, to: url, replacing: expected)
+            known = try FileContent.write(editor.text, bom: bom, to: url, replacing: expected)
             status = Status()
         } catch FileFailure.changed {
-            // The question was answered. If there is another one now, it is about another version.
-            status.question = nil
-            compare(isAnswer: isAnswer)
+            compare(isAnswer: status.question != nil)
         } catch FileFailure.rescued(let message) {
-            status.question = nil
             compare(isAnswer: true)
             onRescue(message)
         } catch FileFailure.missing(let message) {
-            if status.question == .missing { status.failure = message }
-            status.question = .missing
+            if status.question == .missing { status.failure = .saving(message) } else { becomeMissing() }
         } catch {
-            status.failure = error.localizedDescription
+            status.failure = .saving(error.localizedDescription)
         }
     }
 
@@ -132,28 +134,36 @@ final class NoteController {
         if editor.hasMarkedText() { startTimer() } else { compare(isAnswer: false) }
     }
 
+    /// `isAnswer` says that the user answered, but about a version that is not there any more.
     private func compare(isAnswer: Bool) {
         guard let url else { return }
         do {
             let disk = try FileContent(reading: url)
+            if case .reading = status.failure { status.failure = nil }
             if !status.isEdited || (disk.text as NSString).isEqual(editor.text) {
                 take(disk)
-            } else if case .conflict = status.question {
+            } else if case .conflict = status.question, !isAnswer {
                 // Stays about the version the user is being asked about, whatever is on disk now.
-                status.failure = nil
-            } else if disk.stamp == stamp {
-                status.question = nil
+            } else if disk.stamp == known {
+                if status.question == .missing { status = Status(isEdited: true) }
                 // A failed save is not tried again here. It changes the folder itself, so it would never end.
                 if status.failure == nil { startTimer() }
             } else {
-                stopTimer()
-                status = Status(isEdited: true, question: .conflict(disk.stamp, isRenewed: isAnswer))
+                ask(about: disk, isRenewed: isAnswer)
             }
         } catch FileFailure.missing {
-            if status.question == nil { status.question = .missing }
+            if status.question == nil || isAnswer { becomeMissing() }
         } catch {
-            status.failure = error.localizedDescription
+            status.failure = .reading(error.localizedDescription)
         }
+    }
+
+    private func becomeMissing() { status = Status(isEdited: status.isEdited, question: .missing) }
+
+    private func ask(about disk: FileContent, isRenewed: Bool) {
+        stopTimer()
+        known = nil
+        status = Status(isEdited: true, question: .conflict(disk.stamp, isRenewed: isRenewed))
     }
 
     private func take(_ disk: FileContent) {
@@ -166,7 +176,7 @@ final class NoteController {
 
     private func accept(_ disk: FileContent) {
         bom = disk.bom
-        stamp = disk.stamp
+        known = disk.stamp
     }
 
     // MARK: Decisions by the user
@@ -193,10 +203,10 @@ final class NoteController {
             if disk.stamp == theirs {
                 take(disk)
             } else {
-                status = Status(isEdited: true, question: .conflict(disk.stamp, isRenewed: true))
+                ask(about: disk, isRenewed: true)
             }
         } catch {
-            status.failure = error.localizedDescription
+            status.failure = .reading(error.localizedDescription)
         }
     }
 
@@ -210,9 +220,9 @@ final class NoteController {
         status.isEdited = true
         let copy = url.available(suffix: " (my version)")
         do {
-            stamp = try FileContent.write(editor.text, bom: bom, to: copy, replacing: nil)
+            known = try FileContent.write(editor.text, bom: bom, to: copy, replacing: nil)
         } catch {
-            status.failure = error.localizedDescription
+            status.failure = .saving(error.localizedDescription)
             return false
         }
         stopTimer()

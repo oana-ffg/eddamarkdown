@@ -66,8 +66,12 @@ final class LiveLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
 
     /// Lays lines out again after they started or stopped showing their source.
     func refresh(_ range: NSRange) {
-        invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
-        invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
+        // This can go beyond the range. Lines without a layout count with a guessed height, and
+        // everything below them would move.
+        var outdated = range
+        invalidateGlyphs(forCharacterRange: outdated, changeInLength: 0, actualCharacterRange: &outdated)
+        invalidateLayout(forCharacterRange: outdated, actualCharacterRange: &outdated)
+        ensureLayout(forCharacterRange: outdated)
     }
 
     // MARK: Hiding

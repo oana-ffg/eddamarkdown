@@ -11,6 +11,8 @@ final class SafetyTests: XCTestCase {
     private var known = ""
     /// The version that the conflict on the screen is about.
     private var asked: String?
+    /// Whether a conflict came up that is not settled. The app is not trusted to remember that.
+    private var isDisputed = false
     /// Whether the user typed since `known`, or asked to keep the text.
     private var isWanted = false
     private var isFolderLocked = false
@@ -44,7 +46,7 @@ final class SafetyTests: XCTestCase {
         try Data("base".utf8).write(to: url)
         note = NoteController(editor: EditorView.make(), delay: Self.delay)
         try note.open(url)
-        (known, asked, isWanted, isFolderLocked, history) = ("base", nil, false, false, [])
+        (known, asked, isDisputed, isWanted, isFolderLocked, history) = ("base", nil, false, false, false, [])
     }
 
     private func end() throws {
@@ -65,38 +67,76 @@ final class SafetyTests: XCTestCase {
     }
 
     private func step(_ random: inout Seeded) throws {
-        switch Int.random(in: 0..<16, using: &random) {
+        switch Int.random(in: 0..<19, using: &random) {
         case 0...2:
-            let end = NSRange(location: note.editor.text.length, length: 0)
             isWanted = true
-            check("type") { note.editor.perform(Edits.insert("\(history.count) ", over: end)) }
-        case 3...5:
-            let others = ["base", known, note.editor.string, "other \(history.count)", "other \(history.count)"]
-            let new = others.randomElement(using: &random)!
-            outside("writes \(new.debugDescription)") { try Data(new.utf8).write(to: note.url!) }
-        case 6:
-            outside("deletes") { try FileManager.default.removeItem(at: note.url!) }
-        case 7:
-            let mode: mode_t = [0, 0o400, 0o600, 0o600].randomElement(using: &random)!
-            outside("sets permissions \(String(mode, radix: 8))") { chmod(path, mode) }
-        case 8:
-            isFolderLocked.toggle()
-            outside(isFolderLocked ? "locks the folder" : "unlocks the folder") { chmod(folder.path, isFolderLocked ? 0o500 : 0o700) }
-        case 9: check("save") { note.save() }
+            check("type", isTyping: true) { note.editor.insertText("\(history.count) ", replacementRange: none) }
+        case 3...8: interfere(&random)
+        case 9: try leave(isOpeningAnother: Bool.random(using: &random))
         case 10: check("wait") { RunLoop.main.run(until: .now + 2 * Self.delay) }
         case 11, 12: check("look at the disk") { note.checkDisk() }
         case 13:
+            // What matters most is what happens while the user makes up their mind.
+            if Bool.random(using: &random) { interfere(&random) }
             if note.status.question != nil { isWanted = true }
-            check("keep mine", mayReplace: asked) { note.keepMine() }
-        case 14: check("load theirs", mayDropText: asked != nil) { note.loadTheirs() }
+            check("keep mine", mayReplace: asked, mayCreate: note.status.question == .missing) { note.keepMine() }
+        case 14:
+            if Bool.random(using: &random) { interfere(&random) }
+            check("load theirs", mayDropText: asked != nil) { note.loadTheirs() }
+        case 15, 16:
+            isWanted = true
+            check("start typing", isTyping: true) {
+                note.editor.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: none)
+            }
+        case 17:
+            let new = folder.appending(path: "renamed \(history.count).md")
+            // The app does the same, and leaves it at the old name if that fails.
+            guard !isFolderLocked, disk() != nil else { return }
+            try FileManager.default.moveItem(at: note.url!, to: new)
+            check("rename", isMove: true) { note.moved(to: new) }
         default:
             isWanted = true
             let (before, old) = (disk(), note.url!)
-            check("copy", isCopy: true) { note.saveCopy() }
+            check("copy", isMove: true) { note.saveCopy() }
             if note.url != old {
                 chmod(old.path, 0o600)
                 XCTAssertEqual(FileManager.default.contents(atPath: old.path).map { String(decoding: $0, as: UTF8.self) }, before)
             }
+        }
+    }
+
+    private let none = NSRange(location: NSNotFound, length: 0)
+
+    /// Closing a note is only fine if the file has its text. Then another one may be opened.
+    private func leave(isOpeningAnother: Bool) throws {
+        var canLeave = false
+        check("save") { canLeave = note.save() }
+        guard canLeave else { return }
+        let file = disk()
+        XCTAssertNotNil(file, "the last copy would be gone")
+        if let file, access(path, R_OK) == 0, !file.contains("\u{FFFD}") { XCTAssertEqual(file, note.editor.string, "left an old text") }
+        guard isOpeningAnother, !isFolderLocked else { return }
+        let next = folder.appending(path: "next \(history.count).md")
+        try Data("next".utf8).write(to: next)
+        try note.open(next)
+        (known, asked, isDisputed, isWanted) = ("next", nil, false, false)
+        history.append("opened another note")
+    }
+
+    private func interfere(_ random: inout Seeded) {
+        switch Int.random(in: 0..<6, using: &random) {
+        case 0...2:
+            let others = ["base", known, note.editor.string, "other \(history.count)", "other \(history.count)"].map { Data($0.utf8) }
+            let new = (others + [Data("not text \(history.count) ".utf8) + [0xFF]]).randomElement(using: &random)!
+            outside("writes \(String(decoding: new, as: UTF8.self))") { try new.write(to: note.url!) }
+        case 3:
+            outside("deletes") { try FileManager.default.removeItem(at: note.url!) }
+        case 4:
+            let mode: mode_t = [0, 0o400, 0o600, 0o600].randomElement(using: &random)!
+            outside("sets permissions \(String(mode, radix: 8))") { chmod(path, mode) }
+        default:
+            isFolderLocked.toggle()
+            outside(isFolderLocked ? "locks the folder" : "unlocks the folder") { chmod(folder.path, isFolderLocked ? 0o500 : 0o700) }
         }
     }
 
@@ -111,19 +151,21 @@ final class SafetyTests: XCTestCase {
     }
 
     /// Lets the app do something and checks what became of the file and the text.
-    private func check(_ name: String, mayReplace: String? = nil, mayDropText: Bool = false, isCopy: Bool = false, _ action: () -> Void) {
-        let (diskBefore, textBefore, isTyping) = (disk(), note.editor.string, name == "type")
-        let (wasWanted, before) = (isWanted, note.status)
+    private func check(
+        _ name: String, mayReplace: String? = nil, mayCreate: Bool = false, mayDropText: Bool = false,
+        isTyping: Bool = false, isMove: Bool = false, _ action: () -> Void
+    ) {
+        let (diskBefore, textBefore, wasWanted, before) = (disk(), note.editor.string, isWanted, note.status.question)
         action()
         let (diskAfter, text) = (disk(), note.editor.string)
         history.append("\(name): file \(diskAfter ?? "none"), text \(text), \(note.status)")
 
-        if !isCopy, diskBefore != diskAfter {
+        if !isMove, diskBefore != diskAfter {
             XCTAssertEqual(diskAfter, text, "the app only writes the text in the window")
             if let diskBefore {
-                XCTAssertTrue(diskBefore == mayReplace || (diskBefore == known && (asked == nil || name == "keep mine")), "overwrote an unknown version")
+                XCTAssertTrue(diskBefore == mayReplace || (diskBefore == known && !isDisputed), "overwrote a version without asking")
             } else {
-                XCTAssertEqual(name, "keep mine", "created a deleted file without asking")
+                XCTAssertTrue(mayCreate, "created a deleted file without asking")
             }
         }
         if text != textBefore, !isTyping {
@@ -132,15 +174,17 @@ final class SafetyTests: XCTestCase {
         }
         if !note.hasUnsavedText {
             // Everything in the window is, or was until another program changed it, in the file.
-            if isWanted || text != textBefore { XCTAssertEqual(text, diskAfter, "says that unsaved text is safe") }
+            if isWanted || isDisputed || text != textBefore { XCTAssertEqual(text, diskAfter, "says that unsaved text is safe") }
             known = text
-            isWanted = false
+            (isWanted, isDisputed) = (false, false)
         }
         if case .conflict = note.status.question {
             // A new question is about what is on disk now, and an old one stays about its version.
-            if note.status.question != before.question { asked = diskAfter }
+            if note.status.question != before { asked = diskAfter }
+            isDisputed = true
         } else {
             asked = nil
         }
+        XCTAssertTrue(!isDisputed || note.status.question != nil, "forgot to ask")
     }
 }

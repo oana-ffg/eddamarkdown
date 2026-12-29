@@ -228,8 +228,10 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         case .conflict: "Another program changed this file while you were editing it. Your version is not saved."
         case .missing: "This file was moved or deleted by another program. The text here is the last version."
         }
-        let failure = note.status.failure.map {
-            question != nil ? "That did not work. \($0)" : "This file could not be \(note.status.isEdited ? "saved" : "read"). \($0)"
+        let failure: String? = switch note.status.failure {
+        case nil: nil
+        case .reading(let reason): "This file could not be read. \(reason)"
+        case .saving(let reason): "Your version could not be saved. \(reason)"
         }
         let parts = [question, failure].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
@@ -264,9 +266,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         case .missing:
             noteBanner.show(problem, [.init(title: "Save It Again") { [note] in note.keepMine() }])
         case nil:
-            let retry = Banner.Action(title: "Try Again") { [note] in
-                if note.status.isEdited { note.save() } else { note.checkDisk() }
-            }
+            let retry = Banner.Action(title: "Try Again") { [note] in note.save() }
             noteBanner.show(problem, [retry, copy])
         }
     }
