@@ -225,10 +225,10 @@ final class FileTests: XCTestCase {
         let (note, url) = try opened("one")
         try FileManager.default.removeItem(at: url)
         note.checkDisk()
-        XCTAssertNil(note.status.failure)
+        XCTAssertNil(note.status.saveFailure)
         chmod(folder.path, 0o500)
         note.keepMine()
-        XCTAssertNotNil(note.status.failure)
+        XCTAssertNotNil(note.status.saveFailure)
         XCTAssertEqual(note.status.question, .missing)
         chmod(folder.path, 0o700)
         note.keepMine()
@@ -240,11 +240,14 @@ final class FileTests: XCTestCase {
         type("x", into: note)
         chmod(url.path, 0o400)
         XCTAssertFalse(note.save())
+        // Neither does a file that cannot be read for a moment make the failure forgotten.
+        chmod(url.path, 0)
+        note.checkDisk()
         chmod(url.path, 0o600)
         note.checkDisk()
         waitForAutosave()
         XCTAssertEqual(try text(url), "one")
-        XCTAssertNotNil(note.status.failure)
+        XCTAssertNotNil(note.status.saveFailure)
         type("y", into: note)
         waitUntilSaved(note)
         XCTAssertEqual(try text(url), "xyone")
@@ -275,12 +278,14 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(try text(url), "created again")
     }
 
-    func testAFolderThatCannotBeReadIsNotMissing() throws {
+    /// The file may be gone, and then the window has the last copy.
+    func testANoteInAFolderThatCannotBeReadIsNotLeft() throws {
         let (note, _) = try opened("one")
         chmod(folder.path, 0)
         defer { chmod(folder.path, 0o700) }
         note.checkDisk()
-        XCTAssertNotNil(note.status.failure)
+        XCTAssertNotNil(note.status.readFailure)
+        XCTAssertFalse(note.save())
         XCTAssertNil(note.status.question)
     }
 
@@ -320,8 +325,8 @@ final class FileTests: XCTestCase {
         let (note, url) = try opened("one")
         try Data([0x63, 0xE9]).write(to: url)
         note.checkDisk()
-        XCTAssertNotNil(note.status.failure)
-        XCTAssertTrue(note.save())
+        XCTAssertNotNil(note.status.readFailure)
+        XCTAssertFalse(note.save(), "this may be the only copy of the text")
         XCTAssertEqual(try Data(contentsOf: url), Data([0x63, 0xE9]))
         _ = try file("note.md", "two")
         note.checkDisk()
@@ -349,7 +354,7 @@ final class FileTests: XCTestCase {
         let (note, url) = try opened("a🐈b")
         note.editor.insertText("x", replacementRange: NSRange(location: 2, length: 1))
         XCTAssertFalse(note.save())
-        XCTAssertNotNil(note.status.failure)
+        XCTAssertNotNil(note.status.saveFailure)
         XCTAssertEqual(try text(url), "a🐈b")
     }
 
@@ -398,7 +403,7 @@ final class FileTests: XCTestCase {
         note.saveCopy()
         note.checkDisk()
         chmod(folder.path, 0o700)
-        guard case .saving = note.status.failure else { return XCTFail("\(note.status)") }
+        XCTAssertNotNil(note.status.saveFailure)
     }
 
     func testSavingGoesOnWhenAMissingFileIsBackAndReadable() throws {
@@ -410,7 +415,7 @@ final class FileTests: XCTestCase {
         try FileManager.default.moveItem(at: away, to: url)
         chmod(url.path, 0)
         note.checkDisk()
-        guard case .reading = note.status.failure else { return XCTFail("\(note.status)") }
+        XCTAssertNotNil(note.status.readFailure)
         chmod(url.path, 0o600)
         note.checkDisk()
         waitForAutosave()
@@ -432,7 +437,7 @@ final class FileTests: XCTestCase {
         type("x", into: note)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
         XCTAssertFalse(note.save())
-        XCTAssertNotNil(note.status.failure)
+        XCTAssertNotNil(note.status.saveFailure)
         XCTAssertEqual(note.editor.string, "xone")
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
         XCTAssertTrue(note.save())

@@ -15,7 +15,9 @@ final class SafetyTests: XCTestCase {
     private var isDisputed = false
     /// Whether the user typed since `known`, or asked to keep the text.
     private var isWanted = false
-    private var isFolderLocked = false
+    /// Whether saving failed and nothing happened since that would be a reason to try again.
+    private var hasFailed = false
+    private var folderMode: mode_t = 0o700
     private var history: [String] = []
 
     func testNothingIsLostInAnyOrderOfEvents() throws {
@@ -29,13 +31,14 @@ final class SafetyTests: XCTestCase {
                 try step(&random)
                 if case .conflict(_, let isRenewed) = note.status.question { seen.insert(isRenewed ? "renewed" : "conflict") }
                 if note.status.question == .missing { seen.insert("missing") }
-                if note.status.failure != nil { seen.insert(note.status.question == nil ? "failure" : "failure with question") }
+                if note.status.readFailure != nil { seen.insert("read failure") }
+                if note.status.saveFailure != nil { seen.insert(note.status.question == nil ? "failure" : "failure with question") }
                 if testRun?.failureCount ?? 0 > 0 { return XCTFail("EDDA_SEED=\(seed)\n" + history.suffix(25).joined(separator: "\n")) }
             }
             try end()
         }
         if seeds.count > 1 {
-            XCTAssertEqual(seen, ["conflict", "renewed", "missing", "failure", "failure with question"], "the steps reach every state")
+            XCTAssertEqual(seen, ["conflict", "renewed", "missing", "read failure", "failure", "failure with question"], "the steps reach every state")
         }
     }
 
@@ -46,7 +49,7 @@ final class SafetyTests: XCTestCase {
         try Data("base".utf8).write(to: url)
         note = NoteController(editor: EditorView.make(), delay: Self.delay)
         try note.open(url)
-        (known, asked, isDisputed, isWanted, isFolderLocked, history) = ("base", nil, false, false, false, [])
+        (known, asked, isDisputed, isWanted, hasFailed, folderMode, history) = ("base", nil, false, false, false, 0o700, [])
     }
 
     private func end() throws {
@@ -59,6 +62,8 @@ final class SafetyTests: XCTestCase {
 
     /// What the file holds, also while the app may not read it.
     private func disk() -> String? {
+        chmod(folder.path, 0o700)
+        defer { chmod(folder.path, folderMode) }
         var details = stat()
         guard stat(path, &details) == 0 else { return nil }
         chmod(path, 0o600)
@@ -91,7 +96,7 @@ final class SafetyTests: XCTestCase {
         case 17:
             let new = folder.appending(path: "renamed \(history.count).md")
             // The app does the same, and leaves it at the old name if that fails.
-            guard !isFolderLocked, disk() != nil else { return }
+            guard folderMode == 0o700, disk() != nil else { return }
             try FileManager.default.moveItem(at: note.url!, to: new)
             check("rename", isMove: true) { note.moved(to: new) }
         default:
@@ -112,14 +117,12 @@ final class SafetyTests: XCTestCase {
         var canLeave = false
         check("save") { canLeave = note.save() }
         guard canLeave else { return }
-        let file = disk()
-        XCTAssertNotNil(file, "the last copy would be gone")
-        if let file, access(path, R_OK) == 0, !file.contains("\u{FFFD}") { XCTAssertEqual(file, note.editor.string, "left an old text") }
-        guard isOpeningAnother, !isFolderLocked else { return }
+        XCTAssertEqual(disk(), note.editor.string, "the text would be gone")
+        guard isOpeningAnother, folderMode == 0o700 else { return }
         let next = folder.appending(path: "next \(history.count).md")
         try Data("next".utf8).write(to: next)
         try note.open(next)
-        (known, asked, isDisputed, isWanted) = ("next", nil, false, false)
+        (known, asked, isDisputed, isWanted, hasFailed) = ("next", nil, false, false, false)
         history.append("opened another note")
     }
 
@@ -135,8 +138,8 @@ final class SafetyTests: XCTestCase {
             let mode: mode_t = [0, 0o400, 0o600, 0o600].randomElement(using: &random)!
             outside("sets permissions \(String(mode, radix: 8))") { chmod(path, mode) }
         default:
-            isFolderLocked.toggle()
-            outside(isFolderLocked ? "locks the folder" : "unlocks the folder") { chmod(folder.path, isFolderLocked ? 0o500 : 0o700) }
+            folderMode = folderMode == 0o700 ? [0, 0o500].randomElement(using: &random)! : 0o700
+            outside("sets folder permissions \(String(folderMode, radix: 8))") { chmod(folder.path, folderMode) }
         }
     }
 
@@ -168,6 +171,11 @@ final class SafetyTests: XCTestCase {
                 XCTAssertTrue(mayCreate, "created a deleted file without asking")
             }
         }
+        // Something that other programs do is no reason to try a failed save again.
+        if name == "wait" || name == "look at the disk" {
+            XCTAssertTrue(!hasFailed || diskBefore == diskAfter, "tried again by itself")
+        }
+        hasFailed = (hasFailed || name == "save") && !isTyping && isWanted && note.hasUnsavedText && note.status.question == nil
         if text != textBefore, !isTyping {
             XCTAssertTrue(mayDropText || !wasWanted, "dropped text")
             XCTAssertEqual(text, diskAfter, "loaded something that is not in the file")

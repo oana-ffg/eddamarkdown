@@ -169,7 +169,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         if note.save() { return true }
         let alert = NSAlert()
         alert.alertStyle = .critical
-        alert.messageText = "“\(note.url?.lastPathComponent ?? "")” has changes that are not saved"
+        alert.messageText = "The text of “\(note.url?.lastPathComponent ?? "")” may be lost"
         alert.informativeText = problem ?? ""
         alert.addButton(withTitle: "Go Back")
         let copy = canCopy ? alert.addButton(withTitle: "Save as a Copy") : nil
@@ -228,12 +228,11 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         case .conflict: "Another program changed this file while you were editing it. Your version is not saved."
         case .missing: "This file was moved or deleted by another program. The text here is the last version."
         }
-        let failure: String? = switch note.status.failure {
-        case nil: nil
-        case .reading(let reason): "This file could not be read. \(reason)"
-        case .saving(let reason): "Your version could not be saved. \(reason)"
-        }
-        let parts = [question, failure].compactMap { $0 }
+        let parts = [
+            question,
+            note.status.readFailure.map { "This file could not be read. \($0)" },
+            note.status.saveFailure.map { "Your version could not be saved. \($0)" },
+        ].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 

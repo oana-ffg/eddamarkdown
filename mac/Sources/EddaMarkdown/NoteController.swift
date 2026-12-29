@@ -11,17 +11,14 @@ final class NoteController {
         case missing
     }
 
-    /// Why something did not work. Being able to read the file again does not mean the text is saved.
-    enum Failure: Equatable {
-        case reading(String)
-        case saving(String)
-    }
-
     struct Status: Equatable {
         var isEdited = false
         /// Stays until the user answers or nothing is left to decide, whatever fails meanwhile.
         var question: Question?
-        var failure: Failure?
+        /// Why the file could not be read the last time.
+        var readFailure: String?
+        /// Why the text could not be saved. Being able to read the file does not change that.
+        var saveFailure: String?
     }
 
     let editor: EditorView
@@ -46,8 +43,8 @@ final class NoteController {
         editor.onEdit = { [weak self] in self?.edited() }
     }
 
-    /// Whether the text in the window exists nowhere else.
-    var hasUnsavedText: Bool { status.isEdited || status.question == .missing }
+    /// Whether the text in the window may exist nowhere else. A file that cannot be read may be gone.
+    var hasUnsavedText: Bool { status.isEdited || status.question == .missing || status.readFailure != nil }
 
     /// Shows another document. The caller has made sure that nothing unsaved is lost.
     func open(_ url: URL) throws {
@@ -121,9 +118,9 @@ final class NoteController {
             compare(isAnswer: true)
             onRescue(message)
         } catch FileFailure.missing(let message) {
-            if status.question == .missing { status.failure = .saving(message) } else { becomeMissing() }
+            if status.question == .missing { status.saveFailure = message } else { becomeMissing() }
         } catch {
-            status.failure = .saving(error.localizedDescription)
+            status.saveFailure = error.localizedDescription
         }
     }
 
@@ -139,7 +136,7 @@ final class NoteController {
         guard let url else { return }
         do {
             let disk = try FileContent(reading: url)
-            if case .reading = status.failure { status.failure = nil }
+            status.readFailure = nil
             if !status.isEdited || (disk.text as NSString).isEqual(editor.text) {
                 take(disk)
             } else if case .conflict = status.question, !isAnswer {
@@ -147,14 +144,14 @@ final class NoteController {
             } else if disk.stamp == known {
                 if status.question == .missing { status = Status(isEdited: true) }
                 // A failed save is not tried again here. It changes the folder itself, so it would never end.
-                if status.failure == nil { startTimer() }
+                if status.saveFailure == nil { startTimer() }
             } else {
                 ask(about: disk, isRenewed: isAnswer)
             }
         } catch FileFailure.missing {
             if status.question == nil || isAnswer { becomeMissing() }
         } catch {
-            status.failure = .reading(error.localizedDescription)
+            status.readFailure = error.localizedDescription
         }
     }
 
@@ -206,7 +203,7 @@ final class NoteController {
                 ask(about: disk, isRenewed: true)
             }
         } catch {
-            status.failure = .reading(error.localizedDescription)
+            status.readFailure = error.localizedDescription
         }
     }
 
@@ -222,7 +219,7 @@ final class NoteController {
         do {
             known = try FileContent.write(editor.text, bom: bom, to: copy, replacing: nil)
         } catch {
-            status.failure = .saving(error.localizedDescription)
+            status.saveFailure = error.localizedDescription
             return false
         }
         stopTimer()
