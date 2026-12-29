@@ -259,12 +259,13 @@ internal sealed class OpenDocument
             return;
         }
         ReadFailure = null;
+        // In a file that was written here, what reads as a byte order mark can be a U+FEFF in the text.
+        var isSameText = file.Text == Text.Text && (file.Stamp != known || file.Bom == bom);
         if (!IsEdited && file.Stamp == known)
         {
-            // Nothing to load. The text could even differ, because a U+FEFF at its start reads as a byte order mark.
             Settle(null);
         }
-        else if (!IsEdited || file.Text == Text.Text)
+        else if (!IsEdited || isSameText)
         {
             Load(file);
         }

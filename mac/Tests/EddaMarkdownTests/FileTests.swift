@@ -327,6 +327,18 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(try text(url), "A\u{FEFF}B")
     }
 
+    func testDeletingWhatLooksLikeAByteOrderMarkIsAChange() throws {
+        let (note, url) = try opened("A\u{FEFF}B")
+        for expected in ["\u{FEFF}B", "B"] {
+            note.editor.setSelectedRange(NSRange(location: 0, length: 1))
+            type("", into: note)
+            note.checkDisk()
+            XCTAssertTrue(note.status.isEdited)
+            XCTAssertTrue(note.save())
+            XCTAssertEqual(try Data(contentsOf: url), Data(expected.utf8))
+        }
+    }
+
     func testTextThatOnlyLooksTheSameIsAChange() throws {
         let (note, url) = try opened("caf\u{E9}")
         _ = try file("note.md", "cafe\u{301}")

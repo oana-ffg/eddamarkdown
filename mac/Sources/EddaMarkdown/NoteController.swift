@@ -137,10 +137,11 @@ final class NoteController {
         do {
             let disk = try FileContent(reading: url)
             status.readFailure = nil
+            // In a file that was written here, what reads as a byte order mark can be a U+FEFF in the text.
+            let isSameText = (disk.text as NSString).isEqual(editor.text) && (disk.stamp != known || disk.bom == bom)
             if !status.isEdited, disk.stamp == known {
-                // Nothing to load. The text could even differ, because a U+FEFF at its start reads as a byte order mark.
                 status = Status()
-            } else if !status.isEdited || (disk.text as NSString).isEqual(editor.text) {
+            } else if !status.isEdited || isSameText {
                 take(disk)
             } else if case .conflict = status.question, !isAnswer {
                 // Stays about the version the user is being asked about, whatever is on disk now.

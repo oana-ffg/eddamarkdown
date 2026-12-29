@@ -545,6 +545,22 @@ public class FileTests
     }
 
     [TestMethod]
+    public void DeletingWhatLooksLikeAByteOrderMarkIsAChange()
+    {
+        using var folder = new TemporaryFolder();
+        var path = folder.Write("note.md", "A\uFEFFB");
+        var document = new OpenDocument(path);
+        foreach (var expected in new[] { "\uFEFFB", "B" })
+        {
+            document.Text.Remove(0, 1);
+            document.CheckDisk();
+            Assert.IsFalse(document.IsSaved);
+            document.Save();
+            AssertBytes(expected, path);
+        }
+    }
+
+    [TestMethod]
     public void AFailedReadIsNotAReasonToSave()
     {
         using var folder = new TemporaryFolder();
