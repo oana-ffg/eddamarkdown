@@ -97,6 +97,8 @@ struct Builder<'a> {
     aligns: Vec<Alignment>,
     table: Option<usize>,
     row: u32,
+    /// Where the text of the current row ends.
+    row_end: usize,
     column: u32,
 }
 
@@ -119,6 +121,7 @@ pub fn analyze(utf16: &[u16]) -> Analysis {
         aligns: Vec::new(),
         table: None,
         row: 0,
+        row_end: 0,
         column: 0,
     };
     let events = Parser::new_ext(&text, options).into_offset_iter();
@@ -293,7 +296,10 @@ impl Builder<'_> {
                 self.aligns = aligns;
                 self.row = 0;
             }
-            Tag::TableHead | Tag::TableRow => self.column = 0,
+            Tag::TableHead | Tag::TableRow => {
+                self.column = 0;
+                self.row_end = self.trim_end(range).end;
+            }
             Tag::TableCell => self.cell(range),
             _ => {}
         }
@@ -320,10 +326,11 @@ impl Builder<'_> {
         }
     }
 
-    /// Cells are kept even when empty, so a row always has all its columns.
+    /// Cells are kept even when empty or missing, so a row always has all its columns.
     fn cell(&mut self, range: Range<usize>) {
+        let range = range.start.min(self.row_end)..range.end.min(self.row_end);
         let source = &self.text[range.clone()];
-        let start = range.start + source.len() - source.trim_start().len();
+        let start = range.end - source.trim_start().len();
         let end = start + source.trim().len();
         let align = match self.aligns.get(self.column as usize) {
             Some(Alignment::Center) => 1,
@@ -331,8 +338,8 @@ impl Builder<'_> {
             _ => 0,
         };
         self.out.spans.push(Span {
-            start: self.offsets.utf16(start.min(range.end)),
-            end: self.offsets.utf16(end.max(start).min(range.end)),
+            start: self.offsets.utf16(start),
+            end: self.offsets.utf16(end),
             kind: Kind::TableCell,
             a: self.row,
             b: self.column,

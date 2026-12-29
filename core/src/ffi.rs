@@ -167,8 +167,11 @@ pub unsafe extern "C" fn edda_write(
     unsafe {
         file_call(path, error, |path| {
             // Half of a surrogate pair has no UTF-8 form. Saving it would change the text.
-            let content = String::from_utf16(units(data, length))
-                .map_err(|_| FileError::Io(std::io::Error::other("The text is not valid.")))?;
+            let content = String::from_utf16(units(data, length)).map_err(|_| {
+                FileError::Io(std::io::Error::other(
+                    "The text contains half of a character, such as a broken emoji.",
+                ))
+            })?;
             stamp.write(write(path, &content, bom, expected.as_ref().copied())?);
             Ok(())
         })

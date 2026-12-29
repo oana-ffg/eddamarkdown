@@ -76,9 +76,11 @@ final class EditsTests: XCTestCase {
         XCTAssertNil(Edits.indent(in: "plain", NSRange(location: 0, length: 0), outward: false))
     }
 
-    func testPastedLineBreaksMatchTheDocument() {
-        XCTAssertEqual(Edits.matchLineBreaks("a\nb\r\nc", to: "x\r\ny"), "a\r\nb\r\nc")
-        XCTAssertEqual(Edits.matchLineBreaks("a\r\nb", to: "x"), "a\nb")
+    func testNewTextFitsTheDocument() {
+        XCTAssertEqual(Edits.fit("a\nb\r\nc", into: "x\r\ny"), "a\r\nb\r\nc")
+        XCTAssertEqual(Edits.fit("a\r\nb", into: "x"), "a\nb")
+        XCTAssertEqual(Edits.fit("a\nb\0", into: "x\ry"), "a\rb")
+        XCTAssertEqual(newLine("- one\r- two‸"), "- one\r- two\r- ‸")
     }
 
     func testLinkTargets() {

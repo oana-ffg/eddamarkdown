@@ -10,7 +10,10 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
     var onOpen: (URL) -> Bool = { _ in false }
     var onRemoveFolder: (URL) -> Void = { _ in }
     var onMoved: (_ from: URL, _ to: URL) -> Void = { _, _ in }
+    /// Asks whether a file or folder may go away.
+    var onWillDelete: (URL) -> Bool = { _ in true }
     var onDeleted: (URL) -> Void = { _ in }
+    var onFailure: (String) -> Void = { _ in }
     var onDiskChange: () -> Void = {}
     /// The open document. The sidebar keeps it selected.
     var current: URL? { didSet { selectCurrent(); watch() } }
@@ -51,19 +54,21 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
     private func watch() {
         // The open document can be outside the project folders.
         let folder = current.map { [$0.deletingLastPathComponent().path] } ?? []
-        watcher.watch(Set(roots.map(\.url.path) + folder))
+        if !watcher.watch(Set(roots.map(\.url.path) + folder)) {
+            onFailure("Changes that other programs make in these folders will not show up by themselves, because macOS refused to report them.")
+        }
     }
 
-    private func changed(_ folders: Set<String>) {
+    private func changed(_ folders: FolderWatcher.Changes) {
         for root in roots { refresh(root, folders) }
         selectCurrent()
         onDiskChange()
     }
 
-    private func refresh(_ node: FolderNode, _ folders: Set<String>) {
+    private func refresh(_ node: FolderNode, _ folders: FolderWatcher.Changes) {
         if roots.contains(where: { $0 === node }) { outline.reloadItem(node) }
         guard node.children != nil else { return }
-        if folders.contains(node.url.path) { reload(node) }
+        if folders.contain(node.url.path) { reload(node) }
         for child in node.children ?? [] where child.isFolder { refresh(child, folders) }
     }
 
@@ -71,7 +76,8 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         do {
             try node.load()
         } catch {
-            // The folder itself is gone. Its parent's change removes it, and a project folder shows as unavailable.
+            // If the folder is gone, its parent's change removes it, and a project folder shows as unavailable.
+            if node.isAvailable { onFailure("“\(node.name)” could not be read. \(error.localizedDescription)") }
             node.unload()
             outline.collapseItem(node)
         }
@@ -196,8 +202,7 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         }
         let url = folder.appending(path: "Untitled.md").available().standardizedFileURL
         attempt {
-            var content = FileContent(text: "")
-            try content.write(to: url)
+            _ = try FileContent.write("", to: url, replacing: nil)
             update(folder)
             _ = onOpen(url)
         }
@@ -234,7 +239,7 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         if node.isFolder { alert.informativeText = "This includes everything in the folder, also files not shown here." }
         alert.addButton(withTitle: "Move to Trash")
         alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard alert.runModal() == .alertFirstButtonReturn, onWillDelete(node.url) else { return }
         attempt {
             try FileManager.default.trashItem(at: node.url, resultingItemURL: nil)
             onDeleted(node.url)
@@ -252,7 +257,7 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
 
     /// Shows a change made here right away, without waiting for the file system to report it.
     private func update(_ folder: URL) {
-        for root in roots { refresh(root, [folder.standardizedFileURL.path]) }
+        for root in roots { refresh(root, .folders([folder.standardizedFileURL.path])) }
         selectCurrent()
     }
 

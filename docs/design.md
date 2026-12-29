@@ -36,21 +36,24 @@ The document is always the real Markdown source. Styling never changes the text,
 - `QuoteMarker` ranges become a vertical bar per level on lines without the caret.
 - Bullets are drawn as `•` and tasks as a checkbox, on lines without the caret. Clicking the checkbox toggles the one character between the brackets as a normal, undoable edit.
 - Rules are drawn as a horizontal line. Frontmatter is dimmed and monospaced.
-- A table is drawn as a grid in place of its source while no caret or selection touches it. Clicking a cell puts the caret in that cell's source and shows the source. Cells wrap, honour alignment, and style their inline content. The grid never makes the document scroll sideways.
-- An image on a local path is drawn below its source line, scaled down to fit. Remote images are not loaded.
-- ⌘-click or Ctrl+click opens a link. `http`, `https` and `mailto` links open in the default app. A relative link to a Markdown or text file opens in the editor. Any other local file is revealed in the file manager and never launched.
+- A table is drawn as a grid in place of its source while no caret or selection touches it. Clicking a cell puts the caret in that cell's source and shows the source. Cells wrap, honour alignment, and style their inline content. The grid never makes the document scroll sideways. A table is only drawn when each of its source lines is exactly one row. Inside a quote, the grid stands beside the quote bars. A table that shares its first line with a list marker shows its source.
+- An image is drawn below its source line, scaled down to fit, if it is a normal file inside the document's folder or a project folder, with links resolved. Other local files and remote images are not loaded.
+- ⌘-click or Ctrl+click on a link's text opens it, also inside a drawn table. `http`, `https` and `mailto` links open in the default app. A relative link to a Markdown or text file opens in the editor. Any other local file is revealed in the file manager and never launched.
 - Tab and Shift+Tab move list items one level in or out, by the width of the item's marker and its space.
 - ⌘B, ⌘I and ⌘K (Ctrl on Windows) wrap the selection in `**`, `*` and a link. Return continues a list or quote, and ends it on an empty item. Find is the platform's own.
 
 ## Files
 
 - The app saves by itself one second after the last edit, when the document changes, when the app loses focus and when it closes. ⌘S / Ctrl+S saves at once.
-- Only the text the user typed changes. Line endings, a byte order mark, trailing spaces and the final line break stay as they were. New lines use the document's existing line ending.
-- `edda_write` refuses to replace a file that another program changed. If there are no unsaved edits, the app loads the new version and keeps the caret and scroll position. If there are, it stops saving that document and asks: keep mine, load theirs, or save mine as a copy next to it.
+- Only the text the user typed changes. Line endings, a byte order mark, trailing spaces and the final line break stay as they were. New lines, also in pasted and dropped text, use the document's existing line ending.
+- `edda_write` refuses to replace a file that another program changed. If there are no unsaved edits, the app loads the new version and keeps the caret and scroll position. If there are, it stops saving that document and asks: keep mine, load theirs, or save mine as a copy next to it. An answer only covers the version it was asked about: anything newer is a new conflict.
 - A file that another program deleted is not created again without asking. The window offers to save it again.
+- Text that an input method is still composing is not saved. Saving, reloading and switching wait for it or accept it first.
 - A save that fails stays visible in the window until it succeeds, and the text stays in the editor. The app does not switch documents or quit over unsaved text without asking.
 - A file that is not UTF-8 text is not opened, and the app says why.
-- Deleting moves a file to the Trash or Recycle Bin after a confirmation.
+- Deleting moves a file to the Trash or Recycle Bin after a confirmation. If that would lose unsaved text in the open document, the app asks about that text first.
+- A save swaps the new version in and then checks that the version it replaced was the expected one. If not, it puts that version back. File systems that cannot swap files, such as FAT, only get the check right before replacing.
+- If the system loses track of changes on disk, the app looks at all expanded folders again. Folders that cannot be read or watched are reported.
 
 ## Budgets
 

@@ -3,6 +3,15 @@ import XCTest
 
 final class FileTests: XCTestCase {
     private var folder: URL!
+    private let saved = NoteController.Status()
+
+    private func isConflict(_ note: NoteController) -> Bool {
+        if case .conflict = note.status.problem { true } else { false }
+    }
+
+    private func waitUntilSaved(_ note: NoteController) {
+        wait(for: [expectation(for: NSPredicate { [saved] _, _ in note.status == saved }, evaluatedWith: nil)], timeout: 4)
+    }
 
     override func setUpWithError() throws {
         folder = FileManager.default.temporaryDirectory.appending(path: "edda-\(UUID().uuidString)").standardizedFileURL
@@ -35,7 +44,7 @@ final class FileTests: XCTestCase {
         let (note, url) = try opened(original)
         XCTAssertEqual(try text(url), original)
         type("x", into: note)
-        XCTAssertEqual(note.state, .edited)
+        XCTAssertTrue(note.status.isEdited)
         XCTAssertTrue(note.save())
         XCTAssertEqual(try text(url).unicodeScalars.map(\.value), "\u{FEFF}x# One  \r\ntwo\n\n\tthree 🐈 ".unicodeScalars.map(\.value))
     }
@@ -43,8 +52,7 @@ final class FileTests: XCTestCase {
     func testEditsAreSavedByThemselves() throws {
         let (note, url) = try opened("one")
         type("x", into: note)
-        let saved = expectation(for: NSPredicate { _, _ in note.state == .saved }, evaluatedWith: nil)
-        wait(for: [saved], timeout: 4)
+        waitUntilSaved(note)
         XCTAssertEqual(try text(url), "xone")
     }
 
@@ -53,7 +61,7 @@ final class FileTests: XCTestCase {
         _ = try file("note.md", "one and two")
         note.checkDisk()
         XCTAssertEqual(note.editor.string, "one and two")
-        XCTAssertEqual(note.state, .saved)
+        XCTAssertEqual(note.status, saved)
         type("x", into: note)
         XCTAssertTrue(note.save())
         XCTAssertEqual(try text(url), "xone and two")
@@ -64,12 +72,12 @@ final class FileTests: XCTestCase {
         type("mine ", into: note)
         _ = try file("note.md", "theirs")
         XCTAssertFalse(note.save())
-        XCTAssertEqual(note.state, .conflict)
+        XCTAssertTrue(isConflict(note))
         type("more ", into: note)
         XCTAssertFalse(note.save())
         XCTAssertEqual(try text(url), "theirs")
         note.keepMine()
-        XCTAssertEqual(note.state, .saved)
+        XCTAssertEqual(note.status, saved)
         XCTAssertEqual(try text(url), "mine more one")
     }
 
@@ -78,9 +86,9 @@ final class FileTests: XCTestCase {
         type("mine ", into: note)
         _ = try file("note.md", "theirs")
         note.checkDisk()
-        XCTAssertEqual(note.state, .conflict)
+        XCTAssertTrue(isConflict(note))
         note.saveCopy()
-        XCTAssertEqual(note.state, .saved)
+        XCTAssertEqual(note.status, saved)
         XCTAssertEqual(note.url?.lastPathComponent, "note (my version).md")
         XCTAssertEqual(try text(note.url!), "mine one")
         XCTAssertEqual(try text(url), "theirs")
@@ -91,7 +99,7 @@ final class FileTests: XCTestCase {
         note.checkDisk()
         note.loadTheirs()
         XCTAssertEqual(note.editor.string, "theirs again")
-        XCTAssertEqual(note.state, .saved)
+        XCTAssertEqual(note.status, saved)
     }
 
     func testADeletedFileIsNotRecreatedWithoutAsking() throws {
@@ -99,10 +107,100 @@ final class FileTests: XCTestCase {
         type("x", into: note)
         try FileManager.default.removeItem(at: url)
         XCTAssertFalse(note.save())
-        XCTAssertEqual(note.state, .missing)
+        XCTAssertEqual(note.status.problem, .missing)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         note.keepMine()
         XCTAssertEqual(try text(url), "xone")
+    }
+
+    func testEditsAreSavedWhenAMissingFileComesBack() throws {
+        let (note, url) = try opened("base")
+        type("mine ", into: note)
+        let away = folder.appending(path: "away")
+        try FileManager.default.moveItem(at: url, to: away)
+        XCTAssertFalse(note.save())
+        try FileManager.default.moveItem(at: away, to: url)
+        note.checkDisk()
+        XCTAssertEqual(note.status, .init(isEdited: true))
+        waitUntilSaved(note)
+        XCTAssertEqual(try text(url), "mine base")
+    }
+
+    func testDecisionsOnlyCoverTheVersionTheyWereAbout() throws {
+        let (note, url) = try opened("one")
+        type("mine ", into: note)
+        _ = try file("note.md", "second")
+        note.checkDisk()
+        _ = try file("note.md", "third")
+        note.keepMine()
+        XCTAssertTrue(isConflict(note))
+        XCTAssertEqual(try text(url), "third")
+        note.keepMine()
+        XCTAssertEqual(try text(url), "mine one")
+
+        type("more ", into: note)
+        try FileManager.default.removeItem(at: url)
+        note.checkDisk()
+        _ = try file("note.md", "created again")
+        note.keepMine()
+        XCTAssertTrue(isConflict(note))
+        XCTAssertEqual(try text(url), "created again")
+    }
+
+    func testTextThatOnlyLooksTheSameIsAChange() throws {
+        let (note, url) = try opened("caf\u{E9}")
+        _ = try file("note.md", "cafe\u{301}")
+        note.checkDisk()
+        type("x", into: note)
+        XCTAssertTrue(note.save())
+        XCTAssertEqual(Array(try text(url).utf16), Array("xcafe\u{301}".utf16))
+    }
+
+    func testAFileThatCannotBeReadIsNotSavedOver() throws {
+        let (note, url) = try opened("one")
+        try Data([0x63, 0xE9]).write(to: url)
+        note.checkDisk()
+        guard case .failed = note.status.problem else { return XCTFail("\(note.status)") }
+        XCTAssertTrue(note.save())
+        XCTAssertEqual(try Data(contentsOf: url), Data([0x63, 0xE9]))
+        _ = try file("note.md", "two")
+        note.checkDisk()
+        XCTAssertEqual(note.status, saved)
+        XCTAssertEqual(note.editor.string, "two")
+    }
+
+    func testHalfTypedCharactersAreNotSaved() throws {
+        let (note, url) = try opened("abc")
+        note.editor.setSelectedRange(NSRange(location: 1, length: 1))
+        note.editor.setMarkedText("ka", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(note.editor.hasMarkedText())
+        RunLoop.main.run(until: .now + 1.3)
+        XCTAssertEqual(try text(url), "abc")
+        note.editor.insertText("か", replacementRange: NSRange(location: NSNotFound, length: 0))
+        waitUntilSaved(note)
+        XCTAssertEqual(try text(url), "aかc")
+        note.editor.setMarkedText("ka", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(note.save())
+        XCTAssertFalse(note.editor.hasMarkedText())
+        XCTAssertEqual(try text(url), "aかkac")
+    }
+
+    func testBrokenCharactersAreNeverReplacedSilently() throws {
+        let (note, url) = try opened("a🐈b")
+        note.editor.insertText("x", replacementRange: NSRange(location: 2, length: 1))
+        XCTAssertFalse(note.save())
+        guard case .failed = note.status.problem else { return XCTFail("\(note.status)") }
+        XCTAssertEqual(try text(url), "a🐈b")
+    }
+
+    func testTheOpenFileIsKnownAfterSavingACopy() throws {
+        let (note, _) = try opened("one")
+        var moves: [String?] = []
+        note.onMove = { moves.append(note.url?.lastPathComponent) }
+        type("x", into: note)
+        note.saveCopy()
+        note.close()
+        XCTAssertEqual(moves, ["note (my version).md", nil])
     }
 
     func testAFailedSaveKeepsTheTextAndCanBeRepeated() throws {
@@ -110,7 +208,7 @@ final class FileTests: XCTestCase {
         type("x", into: note)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
         XCTAssertFalse(note.save())
-        guard case .failed = note.state else { return XCTFail("\(note.state)") }
+        guard case .failed = note.status.problem else { return XCTFail("\(note.status)") }
         XCTAssertEqual(note.editor.string, "xone")
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
         XCTAssertTrue(note.save())
@@ -131,6 +229,54 @@ final class FileTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder.appending(path: "zoo"), withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: folder.appending(path: "loop"), withDestinationURL: folder)
         XCTAssertEqual(try FolderNode.contents(of: folder).map(\.url.lastPathComponent), ["zoo", "A.txt", "b9.md", "b10.md"])
+    }
+
+    func testChangedFoldersAreReported() throws {
+        let place = folder.resolvingSymlinksInPath()
+        let reported = expectation(description: "change")
+        reported.assertForOverFulfill = false
+        let watcher = FolderWatcher { if $0.contain(place.standardizedFileURL.path) { reported.fulfill() } }
+        XCTAssertTrue(watcher.watch([place.path]))
+        _ = try file("new.md", "")
+        wait(for: [reported], timeout: 5)
+        XCTAssertFalse(FolderWatcher.Changes.folders(["/a"]).contain("/b"))
+        XCTAssertTrue(FolderWatcher.Changes.unknown.contain("/b"))
+    }
+
+    func testQuickOpenReportsWhatItCannotRead() throws {
+        _ = try file("a.md", "")
+        let locked = folder.appending(path: "locked")
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true, attributes: [.posixPermissions: 0])
+        defer { chmod(locked.path, 0o700) }
+        let found = QuickOpen.find(in: [folder])
+        XCTAssertEqual(found.entries.map(\.url.lastPathComponent), ["a.md"])
+        XCTAssertEqual(found.unreadable, [locked.path])
+    }
+
+    func testPicturesOutsideTheProjectAreNotRead() throws {
+        let pixel = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)?.representation(using: .png, properties: [:]))
+        let project = folder.appending(path: "project", directoryHint: .isDirectory)
+        let notes = project.appending(path: "notes", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        try pixel.write(to: folder.appending(path: "outside.png"))
+        try pixel.write(to: project.appending(path: "inside.png"))
+        try FileManager.default.createSymbolicLink(
+            at: notes.appending(path: "link.png"), withDestinationURL: folder.appending(path: "outside.png"))
+        let text = "![](../inside.png)\n![](../../outside.png)\n![](link.png)\n![](\(folder.path)/outside.png)\n"
+        let pictures = Pictures()
+        pictures.folder = notes
+        func drawn() -> [Int] {
+            pictures.forget()
+            pictures.update(Analysis(of: text as NSString), in: text as NSString, width: 100)
+            return (text as NSString).lines(in: NSRange(location: 0, length: text.utf16.count)).indices.filter {
+                pictures.on(line: (text as NSString).lines(in: NSRange(location: 0, length: text.utf16.count))[$0].location) != nil
+            }
+        }
+        XCTAssertEqual(drawn(), [])
+        pictures.projects = [project]
+        XCTAssertEqual(drawn(), [0])
     }
 
     func testQuickOpenPrefersFileNames() {

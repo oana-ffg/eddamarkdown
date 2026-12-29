@@ -19,6 +19,7 @@ name = "edda-core"
 version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
+ "rustix",
  "tempfile",
  "windows-sys 0.61.2",
 ]

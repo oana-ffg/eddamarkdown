@@ -4,15 +4,16 @@ import ImageIO
 
 /// Local images, each drawn below the line that mentions it.
 final class Pictures {
-    struct Picture: Equatable {
+    struct Picture {
         var url: URL
         var size: NSSize
         var space: CGFloat { size.height + 2 * Pictures.gap }
     }
 
     static let gap: CGFloat = 6
-    /// Relative paths start here.
+    /// The document's folder, where relative paths start.
     var folder: URL?
+    var projects: [URL] = []
     private var lines: [Int: Picture] = [:]
     private var sizes: [URL: NSSize?] = [:]
     private let images = NSCache<NSURL, NSImage>()
@@ -39,9 +40,22 @@ final class Pictures {
         }
     }
 
+    /// A document from somebody else must not make the app read whatever it names, such as a
+    /// network drive. So a picture has to be a normal file in the document's or a project folder.
+    private func isAllowed(_ url: URL) -> Bool {
+        let places = projects + (folder.map { [$0] } ?? [])
+        func isInside(_ url: URL, _ places: [URL]) -> Bool {
+            places.contains { url.replacing($0, with: $0) != nil }
+        }
+        guard isInside(url, places) else { return false }
+        let real = url.resolvingSymlinksInPath()
+        return isInside(real, places.map { $0.resolvingSymlinksInPath() })
+            && (try? real.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+    }
+
     private func size(of url: URL) -> NSSize? {
         if let known = sizes[url] { return known }
-        let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+        let source = isAllowed(url) ? CGImageSourceCreateWithURL(url as CFURL, nil) : nil
         let details = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
         var size: NSSize?
         if let width = details?[kCGImagePropertyPixelWidth] as? CGFloat,

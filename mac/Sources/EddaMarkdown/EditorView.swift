@@ -57,6 +57,9 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
 
     private var source: NSString { string as NSString }
 
+    /// The text exactly as stored. Converting it to a Swift string would replace broken characters.
+    var text: NSString { textStorage?.mutableString ?? "" }
+
     // MARK: Loading
 
     /// Shows a document from the start.
@@ -77,6 +80,9 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
         var end = 0
         while end < shared - start,
               old.character(at: old.length - 1 - end) == new.character(at: new.length - 1 - end) { end += 1 }
+        // Two emoji can share half of their units. Replace whole ones.
+        if start > 0, UTF16.isLeadSurrogate(old.character(at: start - 1)) { start -= 1 }
+        if end > 0, UTF16.isTrailSurrogate(old.character(at: old.length - end)) { end -= 1 }
         let range = NSRange(location: start, length: old.length - end - start)
         let part = new.substring(with: NSRange(location: start, length: new.length - end - start))
         let caret = selectedRange().location
@@ -106,6 +112,7 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
         guard actions.contains(.editedCharacters) else { return }
         let text = storage.string as NSString
         let changed = model.update(text, edited: range, delta: delta)
+        live.editedCharacters = range
         live.forgetTables(measured: false)
         pictures.update(model.analysis, in: text, width: textWidth)
         // The caret follows the edit, so its line shows its source right away.
@@ -196,7 +203,8 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
     private func updateRevealed() {
         guard live != nil else { return }
         let old = model.revealed
-        let new = model.lines(touching: selectedRange(), in: source)
+        let selection = selectedRanges.map(\.rangeValue).reduce(selectedRange(), NSUnionRange)
+        let new = model.lines(touching: selection, in: source)
         guard new != old else { return }
         model.revealed = new
         for range in [old, new] {
@@ -226,26 +234,44 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
         }
     }
 
-    /// The character drawn at a point, if there is one.
-    private func character(at point: NSPoint) -> Int? {
+    /// A point in the view, in the coordinates of the laid out text.
+    private func inside(_ point: NSPoint) -> NSPoint {
+        NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+    }
+
+    /// The drawn table at a point, which of its lines that is, and the point relative to that line of the grid.
+    private func table(at point: NSPoint) -> (table: Table, line: Int, place: NSPoint)? {
         guard let textContainer, live.numberOfGlyphs > 0 else { return nil }
-        let origin = textContainerOrigin
-        let inside = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
-        let glyph = live.glyphIndex(for: inside, in: textContainer)
-        let line = live.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-        return line.contains(inside) ? live.characterIndexForGlyph(at: glyph) : nil
+        let point = inside(point)
+        let glyph = live.glyphIndex(for: point, in: textContainer)
+        let fragment = live.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        guard fragment.contains(point),
+              let (table, line) = model.table(at: live.characterIndexForGlyph(at: glyph)) else { return nil }
+        let left = textContainer.lineFragmentPadding + table.indent
+        return (table, line, NSPoint(x: point.x - left, y: point.y - fragment.minY))
     }
 
-    private func link(at point: NSPoint) -> Link? {
-        guard let index = character(at: point), let span = model.span(at: index, kinds: [EDDA_LINK]) else { return nil }
-        return Link(model.analysis.destination(of: span), from: pictures.folder)
+    func link(at point: NSPoint) -> Link? {
+        let destination: String?
+        if let (table, line, place) = table(at: point) {
+            destination = Table.row(ofLine: line).flatMap { live.layout(of: table).link(at: place, row: $0) }
+        } else {
+            destination = character(at: point)
+                .flatMap { model.span(at: $0, kinds: [EDDA_LINK]) }
+                .map(model.analysis.destination)
+        }
+        return destination.flatMap { Link($0, from: pictures.folder) }
     }
 
-    private func task(at point: NSPoint) -> EddaSpan? {
+    func task(at point: NSPoint) -> EddaSpan? {
         guard let index = character(at: point),
               let item = model.concealed(in: NSRange(location: index, length: 1)).first(where: { _ in true }),
               case .checkbox = item.look else { return nil }
         return model.span(of: EDDA_TASK, overlapping: item.range)
+    }
+
+    private func character(at point: NSPoint) -> Int? {
+        textContainer.flatMap { live.character(at: inside(point), in: $0) }
     }
 
     /// Changes only the character between the brackets.
@@ -256,11 +282,10 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
     }
 
     /// Where the caret goes after a click in a table that shows as a grid.
-    private func cell(at point: NSPoint) -> NSRange? {
-        guard let index = character(at: point), let (table, line) = model.table(at: index) else { return nil }
-        let x = point.x - textContainerOrigin.x - (textContainer?.lineFragmentPadding ?? 0)
-        let place = (Table.row(ofLine: line) ?? 0) * table.columns + live.layout(of: table).column(at: x)
-        return NSRange(location: Int(model.analysis.spans[table.cells[place]].end), length: 0)
+    func cell(at point: NSPoint) -> NSRange? {
+        guard let (table, line, place) = table(at: point) else { return nil }
+        let number = (Table.row(ofLine: line) ?? 0) * table.columns + live.layout(of: table).column(at: place.x)
+        return NSRange(location: Int(model.analysis.spans[table.cells[number]].end), length: 0)
     }
 
     // MARK: Editing
@@ -278,7 +303,31 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
         onEdit()
     }
 
+    /// Accepts what an input method shows so far as text.
+    func finishComposing() {
+        guard hasMarkedText() else { return }
+        inputContext?.discardMarkedText()
+        unmarkText()
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        let text = (string as? NSAttributedString)?.string ?? string as? String
+        super.insertText(text.map { Edits.fit($0, into: source) } ?? string, replacementRange: replacementRange)
+    }
+
+    /// Text that is pasted, dropped or sent by a service.
+    override func readSelection(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard type == .string, let text = pasteboard.string(forType: type) else {
+            return super.readSelection(from: pasteboard, type: type)
+        }
+        perform(Edits.insert(Edits.fit(text, into: source), over: rangeForUserTextChange))
+        return true
+    }
+
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
+
     override func insertNewline(_ sender: Any?) {
+        guard selectedRanges.count == 1 else { return super.insertNewline(sender) }
         let selection = selectedRange()
         let inCode = model.span(at: selection.location, kinds: [EDDA_CODE_BLOCK, EDDA_FRONTMATTER]) != nil
         let edit = (inCode ? nil : Edits.newLine(in: source, at: selection))
@@ -296,13 +345,13 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
         if let edit = Edits.indent(in: source, selectedRange(), outward: true) { perform(edit) }
     }
 
-    override func paste(_ sender: Any?) {
-        guard let text = NSPasteboard.general.string(forType: .string) else { return NSSound.beep() }
-        perform(Edits.insert(Edits.matchLineBreaks(text, to: source), over: selectedRange()))
-        scrollRangeToVisible(selectedRange())
-    }
+    @objc func toggleBold(_ sender: Any?) { format { Edits.toggle("**", in: $0, around: $1) } }
+    @objc func toggleItalic(_ sender: Any?) { format { Edits.toggle("*", in: $0, around: $1) } }
+    @objc func insertLink(_ sender: Any?) { format(Edits.link) }
 
-    @objc func toggleBold(_ sender: Any?) { perform(Edits.toggle("**", in: source, around: selectedRange())) }
-    @objc func toggleItalic(_ sender: Any?) { perform(Edits.toggle("*", in: source, around: selectedRange())) }
-    @objc func insertLink(_ sender: Any?) { perform(Edits.link(in: source, around: selectedRange())) }
+    private func format(_ edit: (NSString, NSRange) -> Edit) {
+        // With several selections it would be unclear where the caret goes, and marks could overlap.
+        guard selectedRanges.count == 1 else { return NSSound.beep() }
+        perform(edit(source, selectedRange()))
+    }
 }

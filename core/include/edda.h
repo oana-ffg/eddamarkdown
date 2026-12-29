@@ -27,7 +27,7 @@ enum {
 
 enum {
     EDDA_OK = 0,
-    EDDA_CHANGED = 1,   // Another program changed the file. Nothing was written.
+    EDDA_CHANGED = 1,   // The file is not the expected one, or exists already. Nothing was written.
     EDDA_NOT_TEXT = 2,  // Not UTF-8, so editing could damage it.
     EDDA_FAILED = 3,
 };
@@ -37,12 +37,18 @@ typedef struct { uint16_t *data; size_t length; } EddaText;
 typedef struct { EddaSpan *spans; size_t count; EddaText strings; } EddaAnalysis;
 typedef struct { EddaText text; uint64_t stamp; bool bom; } EddaDocument;
 
-// `out` is set only when these return EDDA_OK. Free it with the matching function, once.
-// `error` is set only when they do not. Free it with edda_text_free. Paths are UTF-8.
+// Text goes in as an aligned, readable buffer of `length` units, which may be NULL when `length`
+// is 0. Paths are null-terminated UTF-8. `out`, `stamp` and `error` must be writable; what they
+// hold before the call is ignored. Only `expected` may be NULL.
+//
+// `out` and `stamp` are set only when a function returns EDDA_OK, `error` only when it does not.
+// The caller owns what they receive: pass a result to its free function once, unchanged, also when
+// it is empty. Buffers may be used from any thread, and the functions keep no state.
 int32_t edda_analyze(const uint16_t *text, size_t length, EddaAnalysis *out);
 void edda_analysis_free(EddaAnalysis analysis);
 int32_t edda_read(const char *path, EddaDocument *out, EddaText *error);
 // `expected` is the stamp of the last read or write. NULL creates a file that must not exist.
+// Text with a NUL character or half of a surrogate pair is refused.
 int32_t edda_write(const char *path, const uint16_t *text, size_t length, bool bom,
                    const uint64_t *expected, uint64_t *stamp, EddaText *error);
 void edda_text_free(EddaText text);

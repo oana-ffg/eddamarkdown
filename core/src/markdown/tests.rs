@@ -80,6 +80,19 @@ fn describes_tables() {
 }
 
 #[test]
+fn keeps_missing_cells_on_their_row() {
+    for end in ["\n", "\r\n"] {
+        let source = ["|a|b|", "|-|-|", "|x|", "| y | |", "", "after"].join(end);
+        let row = source.find("|x|").unwrap() as u32;
+        let (_, analysis) = run(&source);
+        let cells = analysis.spans.iter().filter(|s| s.kind == Kind::TableCell);
+        let places: Vec<_> = cells.map(|s| (s.start, s.end)).collect();
+        assert_eq!(places[2..4], [(row + 1, row + 2), (row + 3, row + 3)]);
+        assert_eq!(places.len(), 6);
+    }
+}
+
+#[test]
 fn finds_lists_tasks_and_quotes() {
     let source = "- [x] done\n- [ ] open\n- plain\n\n12. twelve";
     assert_eq!(found(source, Kind::Task), ["[x]", "[ ]"]);

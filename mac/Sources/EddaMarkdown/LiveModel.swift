@@ -3,8 +3,9 @@ import CEdda
 
 /// Source text that is shown as something else while the caret is on another line.
 struct Concealed {
-    enum Look: Equatable {
-        case hidden
+    enum Look {
+        /// At the start of a line, something without width stays, or the line itself would vanish.
+        case hidden(isAtLineStart: Bool)
         case bullet
         case checkbox(checked: Bool)
         case quote(depth: Int)
@@ -17,11 +18,31 @@ struct Concealed {
 /// A table and where its lines and cells are. Source line 1 is the `|---|` line, so source line
 /// `n` shows table row `n - 1` below the header.
 struct Table {
+    /// Complete lines, without the last line break.
     var range: NSRange
-    var columns: Int
     var lines: [NSRange]
-    /// Positions of its cell spans in the analysis.
-    var cells: [Int]
+    /// The same lines with the last line break.
+    var paragraphs: NSRange
+    var columns: Int
+    /// Positions of its cell spans in the analysis, row by row.
+    var cells: [Int] = []
+    /// How many quotes it is in.
+    var depth: Int
+
+    var indent: CGFloat { CGFloat(depth) * Theme.quoteIndent }
+
+    /// `nil` when the table cannot be drawn in place of its source, because it shares a line with something else.
+    init?(_ span: EddaSpan, in text: NSString) {
+        paragraphs = text.lineRange(for: span.range)
+        let before = text.substring(with: NSRange(location: paragraphs.location, length: Int(span.start) - paragraphs.location))
+        guard before.allSatisfy({ " \t>".contains($0) }) else { return nil }
+        depth = before.count { $0 == ">" }
+        columns = Int(span.b)
+        lines = text.lines(in: paragraphs)
+        // Unicode has line breaks that Markdown does not know.
+        guard let last = lines.last, lines.count == Int(span.a) + 1 else { return nil }
+        range = NSRange(location: paragraphs.location, length: NSMaxRange(last) - paragraphs.location)
+    }
 
     /// The table row on a source line, or `nil` for the `|---|` line.
     static func row(ofLine line: Int) -> Int? {
@@ -71,9 +92,9 @@ final class LiveModel {
             .lazy.filter { !self.isRevealed($0.range) }
     }
 
-    /// The concealed table on a line, and which of its lines that is. Accepts the line break too.
+    /// The concealed table on a character's line, and which of its lines that is.
     func table(at index: Int) -> (table: Table, line: Int)? {
-        let position = tables.partitioningIndex { NSMaxRange($0.range) >= index }
+        let position = tables.partitioningIndex { NSMaxRange($0.paragraphs) > index }
         guard position < tables.count, tables[position].range.location <= index,
               !isRevealed(tables[position].range),
               let line = tables[position].lines.lastIndex(where: { $0.location <= index }) else { return nil }
@@ -94,10 +115,23 @@ final class LiveModel {
         concealed = []
         tables = []
         var marker = NSRange(location: 0, length: 0)
+        var table: Table?
+        func finishTable() {
+            if let table { tables.append(table) }
+            table = nil
+        }
+        func hide(_ range: NSRange) {
+            let before = range.location == 0 ? nil : UnicodeScalar(text.character(at: range.location - 1))
+            let isAtLineStart = range.location == 0 || before.map(CharacterSet.newlines.contains) == true
+            concealed.append(Concealed(range: range, look: .hidden(isAtLineStart: isAtLineStart)))
+        }
+        func conceal(_ range: NSRange, _ look: Concealed.Look) {
+            concealed.append(Concealed(range: range, look: look))
+        }
         for (position, span) in analysis.spans.enumerated() {
             switch span.type {
             case EDDA_MARKER, EDDA_RULE:
-                conceal(span.range, .hidden)
+                hide(span.range)
             case EDDA_LIST_MARKER:
                 marker = span.range
                 if span.a == 0, span.b == 0 { conceal(span.range, .bullet) }
@@ -107,24 +141,22 @@ final class LiveModel {
             case EDDA_QUOTE_MARKER:
                 conceal(span.range, .quote(depth: Int(span.a)))
             case EDDA_TABLE:
-                tables.append(Table(range: span.range, columns: Int(span.b), lines: text.lines(in: span.range), cells: []))
+                finishTable()
+                table = Table(span, in: text)
             case EDDA_TABLE_CELL:
-                tables[tables.count - 1].cells.append(position)
+                table?.cells.append(position)
             default:
                 break
             }
         }
+        finishTable()
         // Tables hide complete lines, so whatever is inside them needs no item of its own.
         concealed.removeAll { item in
             let next = tables.partitioningIndex { NSMaxRange($0.range) > item.range.location }
             return next < tables.count && tables[next].range.location <= item.range.location
         }
-        concealed += tables.flatMap { $0.lines.map { Concealed(range: $0, look: .hidden) } }
+        tables.flatMap(\.lines).forEach(hide)
         concealed.sort { $0.range.location < $1.range.location }
-    }
-
-    private func conceal(_ range: NSRange, _ look: Concealed.Look) {
-        concealed.append(Concealed(range: range, look: look))
     }
 
     /// Finds the spans that differ, skipping the equal ones at both ends. Spans after the edit

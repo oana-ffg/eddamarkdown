@@ -9,8 +9,7 @@ struct Analysis {
     init() {}
 
     init(of text: NSString) {
-        var units = [UInt16](repeating: 0, count: text.length)
-        text.getCharacters(&units, range: NSRange(location: 0, length: text.length))
+        let units = text.units
         var result = EddaAnalysis()
         guard edda_analyze(units, units.count, &result) == EDDA_OK else {
             // Only a bug in the core gets here. The text stays editable, without styling.
@@ -33,8 +32,8 @@ extension EddaSpan {
     var type: Int { Int(kind) }
 }
 
-enum FileFailure: LocalizedError, Equatable {
-    /// Another program changed the file, and nothing was written.
+enum FileFailure: LocalizedError {
+    /// The file is not the expected version, or exists already. Nothing was written.
     case changed(String)
     case other(String)
 
@@ -45,14 +44,11 @@ enum FileFailure: LocalizedError, Equatable {
     }
 }
 
-/// A document's text and what is needed to save it without losing anything.
+/// What a file holds, and the stamp that identifies exactly those bytes.
 struct FileContent {
-    var text: String
-    var bom = false
-    /// Identifies the bytes on disk. `nil` until the file exists.
-    var stamp: UInt64?
-
-    init(text: String) { self.text = text }
+    let text: String
+    let bom: Bool
+    let stamp: UInt64
 
     init(reading url: URL) throws {
         var document = EddaDocument()
@@ -64,8 +60,10 @@ struct FileContent {
         stamp = document.stamp
     }
 
-    mutating func write(to url: URL) throws {
-        let units = Array(text.utf16)
+    /// Replaces the version with this stamp and returns the new stamp. Without a stamp, the file must not exist.
+    /// Takes an `NSString` because Swift's own strings silently replace broken characters.
+    static func write(_ text: NSString, bom: Bool = false, to url: URL, replacing stamp: UInt64?) throws -> UInt64 {
+        let units = text.units
         var message = EddaText()
         var saved: UInt64 = 0
         let status = if var stamp {
@@ -73,8 +71,8 @@ struct FileContent {
         } else {
             edda_write(url.path, units, units.count, bom, nil, &saved, &message)
         }
-        try Self.check(status, message)
-        stamp = saved
+        try check(status, message)
+        return saved
     }
 
     private static func check(_ status: Int32, _ message: EddaText) throws {
@@ -88,5 +86,13 @@ struct FileContent {
     private static func take(_ text: EddaText) -> String {
         defer { edda_text_free(text) }
         return String(decoding: UnsafeBufferPointer(start: text.data, count: text.length), as: UTF16.self)
+    }
+}
+
+private extension NSString {
+    var units: [UInt16] {
+        var units = [UInt16](repeating: 0, count: length)
+        getCharacters(&units, range: NSRange(location: 0, length: length))
+        return units
     }
 }

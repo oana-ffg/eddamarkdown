@@ -2,21 +2,29 @@ import AppKit
 
 /// The open document: loading, saving, and noticing changes by other programs.
 final class NoteController {
-    enum State: Equatable {
-        case saved
-        case edited
-        /// Another program changed the file while there were unsaved edits.
-        case conflict
+    enum Problem: Equatable {
+        /// Another program changed the file while there were unsaved edits. The stamp is that version's.
+        case conflict(UInt64)
         /// Another program deleted or moved the file.
         case missing
+        /// The last read or save did not work.
         case failed(String)
     }
 
+    struct Status: Equatable {
+        var isEdited = false
+        var problem: Problem?
+    }
+
     let editor: EditorView
-    private(set) var url: URL?
-    private(set) var state = State.saved { didSet { if state != oldValue { onStateChange() } } }
-    var onStateChange: () -> Void = {}
-    private var content = FileContent(text: "")
+    private(set) var url: URL? { didSet { if url != oldValue { onMove() } } }
+    private(set) var status = Status() { didSet { if status != oldValue { onStatusChange() } } }
+    /// Called when another file is open, or the same one at another place.
+    var onMove: () -> Void = {}
+    var onStatusChange: () -> Void = {}
+    /// The version on disk that the text is based on.
+    private var bom = false
+    private var stamp: UInt64 = 0
     private var timer: Timer?
     private static let delay: TimeInterval = 1
 
@@ -25,107 +33,129 @@ final class NoteController {
         editor.onEdit = { [weak self] in self?.edited() }
     }
 
-    var hasUnsavedText: Bool { state != .saved }
+    /// Whether the text in the window exists nowhere else.
+    var hasUnsavedText: Bool { status.isEdited || status.problem == .missing }
+
+    /// Problems that only the user can solve.
+    private var needsDecision: Bool {
+        switch status.problem {
+        case .conflict, .missing: true
+        case .failed, nil: false
+        }
+    }
 
     /// Shows another document. The caller has made sure that nothing unsaved is lost.
     func open(_ url: URL) throws {
         let content = try FileContent(reading: url)
-        show(content, at: url)
+        show(content.text, at: url)
+        accept(content)
     }
 
-    func close() { show(FileContent(text: ""), at: nil) }
+    func close() { show("", at: nil) }
 
-    private func show(_ content: FileContent, at url: URL?) {
+    private func show(_ text: String, at url: URL?) {
         timer?.invalidate()
-        self.content = content
-        self.url = url
         editor.isEditable = url != nil
-        editor.load(content.text, folder: url?.deletingLastPathComponent())
-        state = .saved
-        onStateChange()
+        editor.load(text, folder: url?.deletingLastPathComponent())
+        status = Status()
+        self.url = url
     }
 
     /// Follows a rename made in the app.
     func moved(to url: URL) {
-        self.url = url
         editor.pictures.folder = url.deletingLastPathComponent()
-        onStateChange()
+        self.url = url
     }
+
+    // MARK: Saving
 
     private func edited() {
-        if state == .saved { state = .edited }
-        // The other states wait for a decision by the user, except that a failed save is tried again.
-        guard state != .conflict, state != .missing else { return }
-        timer?.invalidate()
-        timer = .scheduledTimer(withTimeInterval: Self.delay, repeats: false) { [weak self] _ in self?.save() }
+        status.isEdited = true
+        if !needsDecision { schedule() }
     }
 
-    /// Saves unsaved edits. Returns whether everything is safely on disk.
+    private func schedule() {
+        timer?.invalidate()
+        timer = .scheduledTimer(withTimeInterval: Self.delay, repeats: false) { [weak self] _ in self?.catchUp() }
+    }
+
+    /// Does what an edit or a change on disk left to do.
+    private func catchUp() {
+        // Half-typed characters of an input method are not text yet.
+        if editor.hasMarkedText() { return schedule() }
+        if status.isEdited, !needsDecision { save() } else { checkDisk() }
+    }
+
+    /// Saves unsaved edits. Returns whether the document can go away without losing text.
     @discardableResult
     func save() -> Bool {
+        editor.finishComposing()
         timer?.invalidate()
-        switch state {
-        case .saved: return true
-        case .conflict, .missing: return false
-        case .edited, .failed: return write()
-        }
+        if status.isEdited, !needsDecision { write(replacing: stamp) }
+        return !hasUnsavedText
     }
 
-    private func write() -> Bool {
-        guard let url else { return false }
-        content.text = editor.string
+    private func write(replacing expected: UInt64?) {
+        guard let url else { return }
         do {
-            try content.write(to: url)
-            state = .saved
-            return true
+            stamp = try FileContent.write(editor.text, bom: bom, to: url, replacing: expected)
+            status = Status()
         } catch FileFailure.changed {
-            state = .conflict
+            checkDisk()
         } catch {
-            state = FileManager.default.fileExists(atPath: url.path) ? .failed(error.localizedDescription) : .missing
+            status.problem = problem(error, at: url)
         }
-        return false
     }
 
-    /// Loads the file again if another program changed it.
+    private func problem(_ error: Error, at url: URL) -> Problem {
+        FileManager.default.fileExists(atPath: url.path) ? .failed(error.localizedDescription) : .missing
+    }
+
+    // MARK: Changes on disk
+
+    /// Loads the file again if another program changed it. With unsaved edits, that is a conflict.
     func checkDisk() {
         guard let url else { return }
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            state = .missing
-            return
-        }
+        if editor.hasMarkedText() { return schedule() }
         do {
             let disk = try FileContent(reading: url)
-            if disk.stamp == content.stamp {
-                // The file came back unchanged.
-                if state == .missing { state = editor.string == content.text ? .saved : .edited }
-            } else if state == .saved || editor.string == disk.text {
+            if disk.stamp == stamp {
+                // A failed save stays visible until one succeeds.
+                if !status.isEdited || needsDecision { status.problem = nil }
+                if status.isEdited { schedule() }
+            } else if !status.isEdited || (disk.text as NSString).isEqual(editor.text) {
                 take(disk)
             } else {
                 timer?.invalidate()
-                state = .conflict
+                status.problem = .conflict(disk.stamp)
             }
         } catch {
-            state = .failed(error.localizedDescription)
+            status.problem = problem(error, at: url)
         }
     }
 
     private func take(_ disk: FileContent) {
         timer?.invalidate()
-        content = disk
-        if editor.string != disk.text { editor.merge(disk.text) }
-        state = .saved
+        editor.merge(disk.text)
+        accept(disk)
+        status = Status()
+    }
+
+    private func accept(_ disk: FileContent) {
+        bom = disk.bom
+        stamp = disk.stamp
     }
 
     // MARK: Decisions by the user
 
-    /// Replaces the version on disk, or creates the file again if it is gone.
+    /// Replaces the version the user was asked about, or creates the file again if it is gone.
+    /// Anything newer is a new conflict.
     func keepMine() {
-        guard let url else { return }
-        do {
-            content.stamp = FileManager.default.fileExists(atPath: url.path) ? try FileContent(reading: url).stamp : nil
-            _ = write()
-        } catch {
-            state = .failed(error.localizedDescription)
+        editor.finishComposing()
+        switch status.problem {
+        case .conflict(let theirs): write(replacing: theirs)
+        case .missing: write(replacing: nil)
+        case .failed, nil: break
         }
     }
 
@@ -134,24 +164,22 @@ final class NoteController {
         do {
             take(try FileContent(reading: url))
         } catch {
-            state = .failed(error.localizedDescription)
+            status.problem = problem(error, at: url)
         }
     }
 
     /// Saves the text in the window under a new name next to the original, and opens that.
     func saveCopy() {
         guard let url else { return }
-        var copy = FileContent(text: editor.string)
-        copy.bom = content.bom
-        let target = url.available(suffix: " (my version)")
+        editor.finishComposing()
+        let copy = url.available(suffix: " (my version)")
         do {
-            try copy.write(to: target)
-            content = copy
-            self.url = target
-            state = .saved
-            onStateChange()
+            stamp = try FileContent.write(editor.text, bom: bom, to: copy, replacing: nil)
+            timer?.invalidate()
+            status = Status()
+            self.url = copy
         } catch {
-            state = .failed(error.localizedDescription)
+            status.problem = .failed(error.localizedDescription)
         }
     }
 }

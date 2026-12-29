@@ -15,9 +15,10 @@ enum Edits {
 
     /// The line break used in the text, or a plain one if it has none.
     static func lineBreak(in text: NSString) -> String {
-        let first = text.range(of: "\n")
-        guard first.location != NSNotFound, first.location > 0 else { return "\n" }
-        return text.character(at: first.location - 1) == 13 ? "\r\n" : "\n"
+        let first = text.rangeOfCharacter(from: CharacterSet(charactersIn: "\r\n"))
+        guard first.location != NSNotFound, text.character(at: first.location) == 13 else { return "\n" }
+        let next = NSMaxRange(first)
+        return next < text.length && text.character(at: next) == 10 ? "\r\n" : "\r"
     }
 
     private static func line(at index: Int, in text: NSString) -> NSRange {
@@ -111,9 +112,12 @@ enum Edits {
         return Edit(range: whole, text: result as String, selection: NSRange(location: location, length: end - location))
     }
 
-    /// Pasted text gets the document's line breaks.
-    static func matchLineBreaks(_ pasted: String, to text: NSString) -> String {
-        let plain = pasted.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    /// Text from elsewhere gets the document's line breaks, and loses NUL characters, which no
+    /// text file can hold.
+    static func fit(_ new: String, into text: NSString) -> String {
+        guard new.utf16.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 }) else { return new }
+        let plain = new.replacingOccurrences(of: "\0", with: "")
+            .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         let wanted = lineBreak(in: text)
         return wanted == "\n" ? plain : plain.replacingOccurrences(of: "\n", with: wanted)
     }

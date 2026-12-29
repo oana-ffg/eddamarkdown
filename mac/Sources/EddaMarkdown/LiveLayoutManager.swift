@@ -16,7 +16,7 @@ final class LiveLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         self.model = model
         self.pictures = pictures
         super.init()
-        measured.countLimit = 64
+        measured.totalCostLimit = 32 << 20
         delegate = self
         allowsNonContiguousLayout = true
     }
@@ -43,10 +43,25 @@ final class LiveLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         if let layout = layouts[table.range.location] { return layout }
         let key = source.substring(with: table.range) as NSString
         let layout = measured.object(forKey: key)
-            ?? TableLayout(table, analysis: model.analysis, source: source, styler: styler, width: width)
-        measured.setObject(layout, forKey: key)
+            ?? TableLayout(table, analysis: model.analysis, source: source, styler: styler, width: width - table.indent)
+        measured.setObject(layout, forKey: key, cost: layout.cost)
         layouts[table.range.location] = layout
         return layout
+    }
+
+    /// The characters that really changed in the edit being processed.
+    var editedCharacters: NSRange?
+
+    /// Styling after an edit widens the edited range to whole lines, and the text view would put
+    /// the caret at its end. So report the characters as edited, and the rest only as outdated.
+    override func processEditing(
+        for storage: NSTextStorage, edited actions: NSTextStorageEditActions, range: NSRange, changeInLength delta: Int,
+        invalidatedRange invalidated: NSRange
+    ) {
+        super.processEditing(
+            for: storage, edited: actions, range: editedCharacters ?? range, changeInLength: delta,
+            invalidatedRange: NSUnionRange(range, invalidated))
+        editedCharacters = nil
     }
 
     /// Lays lines out again after they started or stopped showing their source.
@@ -80,8 +95,8 @@ final class LiveLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 newGlyphs[position] = font.glyph(for: "•") ?? newGlyphs[position]
             case .checkbox, .quote:
                 newProperties[position] = first ? .controlCharacter : .null
-            case .hidden:
-                newProperties[position] = .null
+            case .hidden(let isAtLineStart):
+                newProperties[position] = first && isAtLineStart ? .controlCharacter : .null
             }
         }
         manager.setGlyphs(
@@ -99,7 +114,7 @@ final class LiveLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         forControlCharacterAt index: Int
     ) -> NSLayoutManager.ControlCharacterAction {
         switch item(at: index)?.look {
-        case .checkbox, .quote: .whitespace
+        case .checkbox, .quote, .hidden: .whitespace
         default: action
         }
     }
@@ -143,7 +158,9 @@ final class LiveLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
 
     private func drawLine(_ characters: NSRange, glyphs: NSRange, in line: NSRect) {
         if let (table, number) = model.table(at: characters.location) {
-            if let row = Table.row(ofLine: number) { layout(of: table).draw(row: row, at: line.origin) }
+            drawQuoteBars(table.depth, in: line)
+            let origin = NSPoint(x: line.minX + table.indent, y: line.minY)
+            if let row = Table.row(ofLine: number) { layout(of: table).draw(row: row, at: origin) }
             return
         }
         // Lines that hide everything lay out only their line break, so look at the whole paragraph.
@@ -155,11 +172,7 @@ final class LiveLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         for item in model.concealed(in: paragraph) {
             switch item.look {
             case .quote(let depth):
-                Theme.line.setFill()
-                for level in 0..<depth {
-                    NSRect(x: line.minX + CGFloat(level) * Theme.quoteIndent, y: line.minY, width: 3, height: line.height)
-                        .fill(using: .sourceOver)
-                }
+                drawQuoteBars(depth, in: line)
             case .checkbox(let checked) where characters.contains(item.range.location):
                 let glyph = glyphIndexForCharacter(at: item.range.location)
                 let x = line.minX - (textContainers[0].lineFragmentPadding) + location(forGlyphAt: glyph).x
@@ -174,6 +187,14 @@ final class LiveLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         }
         if NSMaxRange(characters) == NSMaxRange(paragraph), let picture = pictures.on(line: paragraph.location) {
             pictures.draw(picture, at: NSPoint(x: line.minX, y: line.maxY - picture.space + Pictures.gap))
+        }
+    }
+
+    private func drawQuoteBars(_ depth: Int, in line: NSRect) {
+        Theme.line.setFill()
+        for level in 0..<depth {
+            NSRect(x: line.minX + CGFloat(level) * Theme.quoteIndent, y: line.minY, width: 3, height: line.height)
+                .fill(using: .sourceOver)
         }
     }
 

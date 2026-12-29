@@ -9,7 +9,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     private let noteBanner = Banner()
     private let appBanner = Banner()
     private let welcome = NSStackView()
-    private lazy var quickOpen = QuickOpen { [weak self] in _ = self?.open($0) }
+    private lazy var quickOpen = QuickOpen(
+        onOpen: { [weak self] in _ = self?.open($0) }, onFailure: { [weak self] in self?.warn($0) })
 
     init(settings: SettingsStore) {
         self.settings = settings
@@ -79,7 +80,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     }
 
     private func connect() {
-        note.onStateChange = { [weak self] in self?.noteChanged() }
+        note.onStatusChange = { [weak self] in self?.noteChanged() }
+        note.onMove = { [weak self] in self?.noteMoved() }
         editor.onFollow = { [weak self] in self?.follow($0) }
         settings.onChange = { [weak self] in self?.settingsChanged(from: $0) }
         settings.onFailure = { [weak self] in self?.warn($0) }
@@ -89,7 +91,9 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
             self?.settings.update { $0.folders.removeAll { URL(filePath: $0).standardizedFileURL == folder } }
         }
         sidebar.onMoved = { [weak self] in self?.moved(from: $0, to: $1) }
+        sidebar.onWillDelete = { [weak self] in self?.mayDelete($0) ?? true }
         sidebar.onDeleted = { [weak self] in self?.deleted($0) }
+        sidebar.onFailure = { [weak self] in self?.warn($0) }
     }
 
     // MARK: Settings
@@ -101,6 +105,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     private func applySettings() {
         NSApp.appearance = settings.values.theme.appearance
         editor.theme = Theme(size: settings.values.fontSize)
+        editor.pictures.projects = folders
         sidebar.show(folders)
     }
 
@@ -152,45 +157,42 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
             alert.runModal()
             return false
         }
-        sidebar.current = url
-        settings.update { $0.lastFile = url.path }
         window?.makeFirstResponder(editor)
         return true
     }
 
-    /// Returns whether the current document can go away without losing text.
-    func leaveNote() -> Bool {
+    /// Returns whether the current document can go away without losing text. `canCopy` is false
+    /// when a copy next to it would go away too.
+    func leaveNote(canCopy: Bool = true) -> Bool {
         if note.save() { return true }
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = "“\(note.url?.lastPathComponent ?? "")” has changes that are not saved"
         alert.informativeText = problem ?? ""
         alert.addButton(withTitle: "Go Back")
-        alert.addButton(withTitle: "Save as a Copy")
-        alert.addButton(withTitle: "Discard Changes").hasDestructiveAction = true
-        switch alert.runModal() {
-        case .alertSecondButtonReturn:
+        let copy = canCopy ? alert.addButton(withTitle: "Save as a Copy") : nil
+        let discard = alert.addButton(withTitle: "Discard Changes")
+        discard.hasDestructiveAction = true
+        let choice = alert.runModal().rawValue
+        if choice == copy?.tag {
             note.saveCopy()
-            return note.state == .saved
-        case .alertThirdButtonReturn:
-            return true
-        default:
-            return false
+            return !note.hasUnsavedText
         }
+        return choice == discard.tag
     }
 
     private func moved(from old: URL, to new: URL) {
-        guard let url = note.url, let moved = url.replacing(old, with: new) else { return }
-        note.moved(to: moved)
-        sidebar.current = moved
-        settings.update { $0.lastFile = moved.path }
+        if let moved = note.url?.replacing(old, with: new) { note.moved(to: moved) }
     }
 
-    private func deleted(_ deleted: URL) {
-        guard let url = note.url, url.replacing(deleted, with: deleted) != nil else { return }
-        note.close()
-        sidebar.current = nil
-        settings.update { $0.lastFile = nil }
+    private func isOpen(in place: URL) -> Bool { note.url?.replacing(place, with: place) != nil }
+
+    private func mayDelete(_ place: URL) -> Bool {
+        !isOpen(in: place) || leaveNote(canCopy: place == note.url)
+    }
+
+    private func deleted(_ place: URL) {
+        if isOpen(in: place) { note.close() }
     }
 
     private func follow(_ link: Link) {
@@ -218,12 +220,18 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     // MARK: Status
 
     private var problem: String? {
-        switch note.state {
-        case .saved, .edited: nil
+        switch note.status.problem {
+        case nil: nil
         case .conflict: "Another program changed this file while you were editing it. Your version is not saved."
         case .missing: "This file was moved or deleted by another program. The text here is the last version."
-        case .failed(let message): "This file could not be saved. \(message)"
+        case .failed(let message): "This file could not be \(note.status.isEdited ? "saved" : "read"). \(message)"
         }
+    }
+
+    private func noteMoved() {
+        sidebar.current = note.url
+        settings.update { $0.lastFile = note.url?.path }
+        noteChanged()
     }
 
     private func noteChanged() {
@@ -239,17 +247,24 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
             return
         }
         let copy = Banner.Action(title: "Save as a Copy") { [note] in note.saveCopy() }
-        switch note.state {
+        switch note.status.problem {
         case .conflict:
             noteBanner.show(problem, [
-                .init(title: "Keep Mine") { [note] in note.keepMine() },
+                .init(title: "Keep Mine") { [note] in
+                    note.keepMine()
+                    // The file changed once more since the question was asked.
+                    if note.status.problem != nil { NSSound.beep() }
+                },
                 .init(title: "Load Theirs") { [note] in note.loadTheirs() },
                 copy,
             ])
         case .missing:
             noteBanner.show(problem, [.init(title: "Save It Again") { [note] in note.keepMine() }])
         default:
-            noteBanner.show(problem, [.init(title: "Try Again") { [note] in note.save() }, copy])
+            let retry = Banner.Action(title: "Try Again") { [note] in
+                if note.status.isEdited { note.save() } else { note.checkDisk() }
+            }
+            noteBanner.show(problem, [retry, copy])
         }
     }
 

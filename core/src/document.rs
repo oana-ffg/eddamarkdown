@@ -1,11 +1,11 @@
 //! Reads and saves documents without losing bytes or overwriting somebody else's change.
 use std::{
-    ffi::OsString,
     fmt, fs,
     hash::{DefaultHasher, Hasher},
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
+use tempfile::TempDir;
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -20,7 +20,7 @@ pub struct Document {
 
 #[derive(Debug)]
 pub enum FileError {
-    /// The file no longer holds what the caller last saw. Nothing was written.
+    /// The file is not what the caller last saw, or exists already. Nothing was written.
     Changed,
     /// Saving this file could damage it, because it is not UTF-8 text.
     NotText,
@@ -68,97 +68,187 @@ pub fn read(path: &Path) -> Result<Document, FileError> {
 }
 
 /// Saves `text` and returns the new stamp. With `expected`, the file must still hold those
-/// bytes. Without it, the file must not exist yet. The file is replaced in one step, so a
-/// crash leaves either the old or the new version.
+/// bytes. Without it, the file must not exist yet. The file appears or changes in one step, so
+/// a crash leaves either the old or the new version.
 pub fn write(path: &Path, text: &str, bom: bool, expected: Option<u64>) -> Result<u64, FileError> {
+    if text.contains('\0') {
+        // [`read`] would refuse the result.
+        return Err(io::Error::other("The text contains a NUL character.").into());
+    }
     let mut bytes = Vec::with_capacity(text.len() + BOM.len());
     if bom {
         bytes.extend_from_slice(BOM);
     }
     bytes.extend_from_slice(text.as_bytes());
 
-    let Some(expected) = expected else {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        return Ok(stamp(&bytes));
-    };
-
     // Replace what a link points to, not the link.
-    let path = fs::canonicalize(path)?;
-    if stamp(&fs::read(&path)?) != expected {
-        return Err(FileError::Changed);
-    }
-    let temporary = temporary_path(&path);
-    let saved = prepare(&path, &temporary, &bytes).and_then(|()| {
-        // Preparing takes time on slow disks, so look again right before replacing.
-        if stamp(&fs::read(&path)?) != expected {
-            return Err(FileError::Changed);
+    let path = match expected {
+        Some(_) => fs::canonicalize(path)?,
+        None => path.to_owned(),
+    };
+    // Everything temporary happens in a new folder of our own, on the same disk.
+    let mut work = tempfile::Builder::new()
+        .prefix(".edda-")
+        .tempdir_in(path.parent().unwrap_or(&path))?;
+    let saved = match expected {
+        Some(expected) => overwrite(&mut work, &path, &bytes, expected),
+        None => create(&work, &path, &bytes),
+    };
+    let folder = work.path().to_owned();
+    match (saved, work.close()) {
+        (Ok(()), Ok(())) => Ok(stamp(&bytes)),
+        (Err(error), Ok(())) => Err(error),
+        (saved, Err(cleanup)) => {
+            let outcome = saved.map_or_else(|e| e.to_string(), |()| "The file was saved.".into());
+            Err(FileError::Io(io::Error::other(format!(
+                "{outcome} The temporary folder {} could not be removed: {cleanup}",
+                folder.display()
+            ))))
         }
-        Ok(replace(&temporary, &path)?)
-    });
-    if let Err(error) = saved {
-        return Err(match fs::remove_file(&temporary) {
-            Err(cleanup) if cleanup.kind() != io::ErrorKind::NotFound => {
-                FileError::Io(io::Error::other(format!(
-                    "{error} The temporary file {} is still there: {cleanup}",
-                    temporary.display()
-                )))
-            }
-            _ => error,
-        });
     }
-    Ok(stamp(&bytes))
 }
 
-fn temporary_path(path: &Path) -> PathBuf {
-    let mut name = OsString::from(".");
-    name.push(path.file_name().unwrap_or_default());
-    name.push(format!(".edda-{}.tmp", std::process::id()));
-    path.with_file_name(name)
+fn create(work: &TempDir, path: &Path, bytes: &[u8]) -> Result<(), FileError> {
+    let new = work.path().join("new");
+    let mut file = fs::File::create_new(&new)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    match platform::rename_new(&new, path) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(FileError::Changed),
+        result => Ok(result?),
+    }
 }
 
-/// Copies the original first, which keeps its permissions and, on macOS, its Finder tags.
-fn prepare(path: &Path, temporary: &Path, bytes: &[u8]) -> Result<(), FileError> {
-    fs::copy(path, temporary)?;
+fn overwrite(
+    work: &mut TempDir,
+    path: &Path,
+    bytes: &[u8],
+    expected: u64,
+) -> Result<(), FileError> {
+    let new = work.path().join("new");
+    // Starting from a copy keeps the permissions and, on macOS, the Finder tags.
+    fs::copy(path, &new)?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .truncate(true)
-        .open(temporary)?;
+        .open(&new)?;
     file.write_all(bytes)?;
     file.sync_all()?;
-    Ok(())
+    drop(file);
+    if stamp(&fs::read(path)?) != expected {
+        return Err(FileError::Changed);
+    }
+    swap_in(work, &new, path, expected)
 }
 
-#[cfg(not(windows))]
-fn replace(temporary: &Path, path: &Path) -> io::Result<()> {
-    fs::rename(temporary, path)
+/// Puts `new` at `path`, unless the file that was there turns out not to be the expected one.
+fn swap_in(work: &mut TempDir, new: &Path, path: &Path, expected: u64) -> Result<(), FileError> {
+    let Some(old) = platform::exchange(new, path, &work.path().join("old"))? else {
+        return Ok(());
+    };
+    if fs::read(&old).is_ok_and(|bytes| stamp(&bytes) == expected) {
+        return Ok(());
+    }
+    // Another program saved after the last look. Its version goes back.
+    platform::exchange(&old, path, &work.path().join("mine")).map_err(|error| {
+        work.disable_cleanup(true);
+        io::Error::other(format!(
+            "Another program changed the file at the same moment. Its version is now {}. {error}",
+            old.display()
+        ))
+    })?;
+    Err(FileError::Changed)
+}
+
+#[cfg(unix)]
+mod platform {
+    use rustix::{
+        fs::{CWD, RenameFlags, renameat_with},
+        io::Errno,
+    };
+    use std::{
+        fs, io,
+        path::{Path, PathBuf},
+    };
+
+    /// Not every file system can do this, for example those of many USB sticks.
+    fn is_unsupported(error: Errno) -> bool {
+        [Errno::NOTSUP, Errno::OPNOTSUPP, Errno::INVAL, Errno::NOSYS].contains(&error)
+    }
+
+    /// Moves a file to a path that must not exist.
+    pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+        match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+            Err(error) if is_unsupported(error) => {
+                fs::File::create_new(to)?;
+                fs::rename(from, to)
+            }
+            result => Ok(result?),
+        }
+    }
+
+    /// Replaces an existing file. Returns where the replaced one is now, if it still exists.
+    pub fn exchange(new: &Path, path: &Path, _aside: &Path) -> io::Result<Option<PathBuf>> {
+        match renameat_with(CWD, new, CWD, path, RenameFlags::EXCHANGE) {
+            Ok(()) => Ok(Some(new.to_owned())),
+            Err(error) if is_unsupported(error) => fs::rename(new, path).map(|()| None),
+            Err(error) => Err(error.into()),
+        }
+    }
 }
 
 #[cfg(windows)]
-fn replace(temporary: &Path, path: &Path) -> io::Result<()> {
-    use std::{os::windows::ffi::OsStrExt, ptr};
-    let wide = |p: &Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
-    let (to, from) = (wide(path), wide(temporary));
-    // SAFETY: both paths are null-terminated and outlive the call. Null optional arguments are
-    // allowed. ReplaceFileW keeps the original's access rules, unlike a rename.
-    let done = unsafe {
-        windows_sys::Win32::Storage::FileSystem::ReplaceFileW(
-            to.as_ptr(),
-            from.as_ptr(),
-            ptr::null(),
-            0,
-            ptr::null(),
-            ptr::null(),
-        )
+mod platform {
+    use std::{
+        fs, io,
+        os::windows::ffi::OsStrExt,
+        path::{Path, PathBuf},
+        ptr,
     };
-    if done == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
+    use windows_sys::Win32::{
+        Foundation::ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
+        Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW},
+    };
+
+    fn wide(path: &Path) -> Vec<u16> {
+        path.as_os_str().encode_wide().chain([0]).collect()
+    }
+
+    /// Moves a file to a path that must not exist.
+    pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+        let (from, to) = (wide(from), wide(to));
+        // SAFETY: both paths are null-terminated and outlive the call.
+        match unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Replaces an existing file, which moves to `aside`. Unlike a rename, this keeps the
+    /// original's access rules.
+    pub fn exchange(new: &Path, path: &Path, aside: &Path) -> io::Result<Option<PathBuf>> {
+        let (to, from, backup) = (wide(path), wide(new), wide(aside));
+        // SAFETY: the paths are null-terminated and outlive the call. The last two are reserved.
+        let done = unsafe {
+            ReplaceFileW(
+                to.as_ptr(),
+                from.as_ptr(),
+                backup.as_ptr(),
+                0,
+                ptr::null(),
+                ptr::null(),
+            )
+        };
+        if done != 0 {
+            return Ok(Some(aside.to_owned()));
+        }
+        let error = io::Error::last_os_error();
+        // Only this failure leaves the original at its new place.
+        if error.raw_os_error() == Some(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 as i32) {
+            fs::rename(aside, path)?;
+        }
+        Err(error)
     }
 }
 
@@ -188,7 +278,8 @@ mod tests {
         let result = write(&path, "edited", false, Some(note.stamp));
         assert!(matches!(result, Err(FileError::Changed)));
         assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
-        assert!(write(&path, "new", false, None).is_err());
+        let result = write(&path, "new", false, None);
+        assert!(matches!(result, Err(FileError::Changed)));
         assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
@@ -210,6 +301,57 @@ mod tests {
             fs::write(&path, bytes).unwrap();
             assert!(matches!(read(&path), Err(FileError::NotText)));
         }
+        let note = write(&dir.path().join("new.md"), "a", false, None).unwrap();
+        assert!(write(&dir.path().join("new.md"), "a\0", false, Some(note)).is_err());
+        assert_eq!(fs::read(dir.path().join("new.md")).unwrap(), b"a");
+    }
+
+    #[test]
+    fn gives_back_a_version_saved_at_the_last_moment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        let mut work = tempfile::tempdir_in(dir.path()).unwrap();
+        let new = work.path().join("new");
+        fs::write(&new, "mine").unwrap();
+        fs::write(&path, "theirs").unwrap();
+        let result = swap_in(&mut work, &new, &path, stamp(b"original"));
+        assert!(matches!(result, Err(FileError::Changed)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+        fs::remove_file(&path).unwrap();
+        fs::write(&new, "mine").unwrap();
+        assert!(swap_in(&mut work, &new, &path, stamp(b"theirs")).is_err());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_failed_save_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("folder.md");
+        fs::create_dir(&path).unwrap();
+        assert!(write(&path, "text", false, Some(0)).is_err());
+        assert!(write(&path, "text", false, None).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// Set EDDA_FOLDER to a folder on another file system to save there.
+    #[test]
+    fn saves_on_other_file_systems() {
+        let Some(folder) = std::env::var_os("EDDA_FOLDER") else {
+            return;
+        };
+        let dir = tempfile::tempdir_in(folder).unwrap();
+        let path = dir.path().join("note.md");
+        let first = write(&path, "one", false, None).unwrap();
+        let again = write(&path, "new", false, None);
+        assert!(matches!(again, Err(FileError::Changed)));
+        write(&path, "two", false, Some(first)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "two");
+        // macOS keeps attributes in a second file where the file system has no place for them.
+        let names = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name());
+        let names: Vec<_> = names.filter(|name| name != "._note.md").collect();
+        assert_eq!(names, ["note.md"]);
     }
 
     #[cfg(unix)]

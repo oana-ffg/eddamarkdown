@@ -10,6 +10,7 @@ final class QuickOpen: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, N
 
     private static let shownResults = 100
     private let onOpen: (URL) -> Void
+    private let onFailure: (String) -> Void
     private var panel: NSPanel?
     private let field = NSSearchField()
     private let table = NSTableView()
@@ -17,7 +18,10 @@ final class QuickOpen: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, N
     private var results: [Entry] = []
     private var scan: Task<Void, Never>?
 
-    init(onOpen: @escaping (URL) -> Void) { self.onOpen = onOpen }
+    init(onOpen: @escaping (URL) -> Void, onFailure: @escaping (String) -> Void) {
+        self.onOpen = onOpen
+        self.onFailure = onFailure
+    }
 
     func show(over window: NSWindow, folders: [URL]) {
         close()
@@ -26,11 +30,18 @@ final class QuickOpen: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, N
         panel.setFrameOrigin(NSPoint(x: window.frame.midX - panel.frame.width / 2, y: window.frame.maxY - panel.frame.height - 90))
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
-        scan = Task { [weak self] in
-            let found = await Task.detached(priority: .userInitiated) { Self.find(in: folders) }.value
-            guard let self, !Task.isCancelled else { return }
-            entries = found
-            filter()
+        scan = Task.detached(priority: .userInitiated) { [weak self] in
+            let (found, unreadable) = Self.find(in: folders)
+            await self?.show(found, unreadable)
+        }
+    }
+
+    @MainActor private func show(_ found: [Entry], _ unreadable: [String]) {
+        guard !Task.isCancelled else { return }
+        entries = found
+        filter()
+        if !unreadable.isEmpty {
+            onFailure("Notes in these folders are missing from the search, because they could not be read: \(unreadable.formatted())")
         }
     }
 
@@ -75,21 +86,26 @@ final class QuickOpen: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, N
 
     func windowDidResignKey(_ notification: Notification) { close() }
 
-    nonisolated static func find(in folders: [URL]) -> [Entry] {
+    /// Stops early when its task is cancelled.
+    nonisolated static func find(in folders: [URL]) -> (entries: [Entry], unreadable: [String]) {
         var found: [Entry] = []
+        var unreadable: [String] = []
         for folder in folders {
             let start = folder.deletingLastPathComponent().path.count + 1
             var open = [folder]
-            while let next = open.popLast() {
-                // A folder that cannot be read has nothing to offer here. The sidebar reports why.
-                for entry in (try? FolderNode.contents(of: next)) ?? [] {
-                    if entry.isFolder { open.append(entry.url) } else {
-                        found.append(Entry(url: entry.url, path: String(entry.url.path.dropFirst(start))))
+            while !Task.isCancelled, let next = open.popLast() {
+                do {
+                    for entry in try FolderNode.contents(of: next) {
+                        if entry.isFolder { open.append(entry.url) } else {
+                            found.append(Entry(url: entry.url, path: String(entry.url.path.dropFirst(start))))
+                        }
                     }
+                } catch {
+                    unreadable.append(next.path)
                 }
             }
         }
-        return found
+        return (found, unreadable)
     }
 
     /// Every word has to occur in the path. Matches in the file name come first, then short paths.
