@@ -259,13 +259,7 @@ internal sealed class OpenDocument
             return;
         }
         ReadFailure = null;
-        // In a file that was written here, what reads as a byte order mark can be a U+FEFF in the text.
-        var isSameText = file.Text == Text.Text && (file.Stamp != known || file.Bom == bom);
-        if (!IsEdited && file.Stamp == known)
-        {
-            Settle(null);
-        }
-        else if (!IsEdited || isSameText)
+        if (!IsEdited || file.Matches(Text.Text, bom))
         {
             Load(file);
         }
@@ -296,6 +290,13 @@ internal sealed class OpenDocument
     /// <summary>Replaces only the part that differs, so the caret and the scroll position stay.</summary>
     private void Load(FileContent file)
     {
+        if (file.Matches(Text.Text, bom))
+        {
+            // Keeps how this text is split into a mark and the rest, and what can be undone.
+            (known, savedVersion) = (file.Stamp, Text.Version);
+            Settle(null);
+            return;
+        }
         if (file.Text != Text.Text)
         {
             // If this goes wrong halfway, the text is neither version, and only the user can say what to do with it.

@@ -64,6 +64,12 @@ struct FileContent {
         stamp = document.stamp
     }
 
+    /// Whether writing this text would lead to the same bytes. Comparing the parts is not enough, because
+    /// a U+FEFF at the start of a text reads as a byte order mark the next time.
+    func matches(_ text: NSString, bom: Bool) -> Bool {
+        (self.bom || !bom) && ((self.bom && !bom ? "\u{FEFF}" + self.text : self.text) as NSString).isEqual(text)
+    }
+
     /// Replaces the version with this stamp and returns the new stamp. Without a stamp, the file must not exist.
     /// Takes an `NSString` because Swift's own strings silently replace broken characters.
     static func write(_ text: NSString, bom: Bool = false, to url: URL, replacing stamp: UInt64?) throws -> UInt64 {

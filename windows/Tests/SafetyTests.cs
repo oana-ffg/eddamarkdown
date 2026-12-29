@@ -11,6 +11,10 @@ namespace EddaMarkdown.Tests;
 [TestClass]
 public sealed class SafetyTests : IDisposable
 {
+    /// <summary>A byte order mark at the start of a file. In a text, this can be a character, too.</summary>
+    private const string Mark = "\uFEFF";
+
+    private static readonly string[] Contents = ["base", Mark + "base", "A" + Mark + "base"];
     private readonly List<string> history = [];
     private readonly HashSet<string> seen = [];
     private TemporaryFolder folder = null!;
@@ -18,6 +22,9 @@ public sealed class SafetyTests : IDisposable
 
     /// <summary>Another program has the file open. If it shares it, the app can still read it.</summary>
     private FileStream? holder;
+
+    /// <summary>Whether the text came from a file with a byte order mark. The user cannot see or edit that.</summary>
+    private bool hasMark;
 
     /// <summary>What was last loaded from or saved to the open file.</summary>
     private string known = "";
@@ -40,8 +47,8 @@ public sealed class SafetyTests : IDisposable
             : [int.Parse(fixedSeed)];
         foreach (var seed in seeds)
         {
-            Start("base");
             var random = new Random(seed);
+            Start(Contents[random.Next(Contents.Length)]);
             try
             {
                 for (var i = 0; i < 120; i++)
@@ -52,7 +59,8 @@ public sealed class SafetyTests : IDisposable
             }
             catch (AssertFailedException error)
             {
-                Assert.Fail($"EDDA_SEED={seed}: {error.Message}\n{string.Join("\n", history.Skip(history.Count - 25))}");
+                var steps = string.Join("\n", history.Skip(history.Count - 25));
+                Assert.Fail($"EDDA_SEED={seed}: {error.Message}\n{steps}".Replace(Mark, "<FEFF>"));
             }
         }
         if (fixedSeed is null)
@@ -68,7 +76,8 @@ public sealed class SafetyTests : IDisposable
         folder?.Dispose();
     }
 
-    private string Text => document.Text.Text;
+    /// <summary>What the file has to hold for this text to be safe.</summary>
+    private string Text => (hasMark ? Mark : "") + document.Text.Text;
 
     private void Start(string content)
     {
@@ -83,6 +92,7 @@ public sealed class SafetyTests : IDisposable
     {
         document = new OpenDocument(folder.Write($"note {history.Count}.md", content));
         (known, asked, isDisputed, isWanted) = (content, null, false, false);
+        hasMark = content.StartsWith(Mark, StringComparison.Ordinal);
         history.Add($"opened a note with {content}");
     }
 
@@ -101,8 +111,12 @@ public sealed class SafetyTests : IDisposable
 
     private void Step(Random random)
     {
-        switch (random.Next(17))
+        switch (random.Next(18))
         {
+            case 17 when document.Text.TextLength > 0:
+                isWanted = true;
+                Check("delete the first character", () => document.Text.Remove(0, 1), isTyping: true);
+                break;
             case 0 or 1 or 2:
                 isWanted = true;
                 Check("type", () => document.Text.Insert(document.Text.TextLength, $"{history.Count} "), isTyping: true);
@@ -151,7 +165,7 @@ public sealed class SafetyTests : IDisposable
         {
             holder?.Dispose();
             holder = null;
-            Open("next");
+            Open(Contents[history.Count % Contents.Length]);
         }
     }
 
@@ -188,7 +202,7 @@ public sealed class SafetyTests : IDisposable
         if (action < 4)
         {
             var fresh = $"other {history.Count}";
-            string[] others = ["base", known, Text, fresh, fresh];
+            string[] others = ["base", known, Text, Mark + Text, document.Text.Text, fresh, fresh];
             var bytes = random.Next(6) == 0 ? [0xFF, .. Encoding.UTF8.GetBytes(fresh)] : Encoding.UTF8.GetBytes(others[random.Next(others.Length)]);
             File.WriteAllBytes(document.Location, bytes);
         }
@@ -217,7 +231,14 @@ public sealed class SafetyTests : IDisposable
             holder?.Dispose();
             holder = null;
         }
-        var (diskAfter, text) = (Disk(), Text);
+        var diskAfter = Disk();
+        if (document.IsSaved && !isTyping && !isMove && (!isWanted || mayLoad is not null)
+            && (diskAfter == document.Text.Text || diskAfter == Mark + document.Text.Text))
+        {
+            // The user wanted nothing else, so this may be another version.
+            hasMark = diskAfter == Mark + document.Text.Text;
+        }
+        var text = Text;
         history.Add($"{name}: file {diskAfter ?? "none"}, text {text}, {document.Question}, {document.ReadFailure}, {document.SaveFailure}");
 
         if (!isMove && diskBefore != diskAfter)

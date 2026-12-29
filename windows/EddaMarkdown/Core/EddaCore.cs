@@ -27,6 +27,12 @@ internal sealed class FileContent(string text, bool bom, ulong stamp)
     public string Text { get; } = text;
     public bool Bom { get; } = bom;
     public ulong Stamp { get; } = stamp;
+
+    /// <summary>
+    /// Whether writing this text would lead to the same bytes. Comparing the parts is not enough, because
+    /// a U+FEFF at the start of a text reads as a byte order mark the next time.
+    /// </summary>
+    public bool Matches(string text, bool bom) => (Bom || !bom) && (Bom && !bom ? "\uFEFF" + Text : Text) == text;
 }
 
 /// <summary>The Rust library that both apps share. See <c>core/include/edda.h</c>.</summary>

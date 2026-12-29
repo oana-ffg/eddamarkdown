@@ -7,6 +7,11 @@ final class SafetyTests: XCTestCase {
     private static let delay = 0.004
     private var folder: URL!
     private var note: NoteController!
+    /// A byte order mark at the start of a file. In a text, this can be a character, too.
+    private static let mark = "\u{FEFF}"
+    private static let contents = ["base", mark + "base", "A" + mark + "base"]
+    /// Whether the text came from a file with a byte order mark. The user cannot see or edit that.
+    private var hasMark = false
     /// What was last loaded from or saved to the open file.
     private var known = ""
     /// The version that the conflict on the screen is about.
@@ -25,15 +30,18 @@ final class SafetyTests: XCTestCase {
             ?? (0..<40).map { _ in UInt64.random(in: 1...UInt64.max) }
         var seen: Set<String> = []
         for seed in seeds {
-            try start()
             var random = Seeded(state: seed)
+            try start(with: Self.contents.randomElement(using: &random)!)
             for _ in 0..<120 {
                 try step(&random)
                 if case .conflict(_, let isRenewed) = note.status.question { seen.insert(isRenewed ? "renewed" : "conflict") }
                 if note.status.question == .missing { seen.insert("missing") }
                 if note.status.readFailure != nil { seen.insert("read failure") }
                 if note.status.saveFailure != nil { seen.insert(note.status.question == nil ? "failure" : "failure with question") }
-                if testRun?.failureCount ?? 0 > 0 { return XCTFail("EDDA_SEED=\(seed)\n" + history.suffix(25).joined(separator: "\n")) }
+                if testRun?.failureCount ?? 0 > 0 { 
+                    let steps = history.suffix(25).joined(separator: "\n").replacing(Self.mark, with: "<FEFF>")
+                    return XCTFail("EDDA_SEED=\(seed)\n" + steps)
+                }
             }
             try end()
         }
@@ -42,14 +50,15 @@ final class SafetyTests: XCTestCase {
         }
     }
 
-    private func start() throws {
+    private func start(with content: String) throws {
         folder = FileManager.default.temporaryDirectory.appending(path: "edda-\(UUID().uuidString)").standardizedFileURL
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appending(path: "note.md")
-        try Data("base".utf8).write(to: url)
+        try Data(content.utf8).write(to: url)
         note = NoteController(editor: EditorView.make(), delay: Self.delay)
         try note.open(url)
-        (known, asked, isDisputed, isWanted, hasFailed, folderMode, history) = ("base", nil, false, false, false, 0o700, [])
+        (known, asked, isDisputed, isWanted, hasFailed, folderMode, history) = (content, nil, false, false, false, 0o700, [])
+        hasMark = content.hasPrefix(Self.mark)
     }
 
     private func end() throws {
@@ -59,6 +68,9 @@ final class SafetyTests: XCTestCase {
     }
 
     private var path: String { note.url!.path }
+
+    /// What the file has to hold for this text to be safe.
+    private var text: String { (hasMark ? Self.mark : "") + note.editor.string }
 
     /// What the file holds, also while the app may not read it.
     private func disk() -> String? {
@@ -72,10 +84,16 @@ final class SafetyTests: XCTestCase {
     }
 
     private func step(_ random: inout Seeded) throws {
-        switch Int.random(in: 0..<19, using: &random) {
+        switch Int.random(in: 0..<20, using: &random) {
         case 0...2:
             isWanted = true
             check("type", isTyping: true) { note.editor.insertText("\(history.count) ", replacementRange: none) }
+        case 19:
+            guard note.editor.text.length > 0 else { return }
+            isWanted = true
+            check("delete the first character", isTyping: true) {
+                note.editor.insertText("", replacementRange: NSRange(location: 0, length: 1))
+            }
         case 3...8: interfere(&random)
         case 9: try leave(isOpeningAnother: Bool.random(using: &random))
         case 10: check("wait") { RunLoop.main.run(until: .now + 2 * Self.delay) }
@@ -117,19 +135,21 @@ final class SafetyTests: XCTestCase {
         var canLeave = false
         check("save") { canLeave = note.save() }
         guard canLeave else { return }
-        XCTAssertEqual(disk(), note.editor.string, "the text would be gone")
+        XCTAssertEqual(disk(), text, "the text would be gone")
         guard isOpeningAnother, folderMode == 0o700 else { return }
         let next = folder.appending(path: "next \(history.count).md")
-        try Data("next".utf8).write(to: next)
+        let content = Self.contents[history.count % Self.contents.count]
+        try Data(content.utf8).write(to: next)
         try note.open(next)
-        (known, asked, isDisputed, isWanted, hasFailed) = ("next", nil, false, false, false)
+        (known, asked, isDisputed, isWanted, hasFailed) = (content, nil, false, false, false)
+        hasMark = content.hasPrefix(Self.mark)
         history.append("opened another note")
     }
 
     private func interfere(_ random: inout Seeded) {
         switch Int.random(in: 0..<6, using: &random) {
         case 0...2:
-            let others = ["base", known, note.editor.string, "other \(history.count)", "other \(history.count)"].map { Data($0.utf8) }
+            let others = ["base", known, text, Self.mark + text, note.editor.string, "other \(history.count)", "other \(history.count)"].map { Data($0.utf8) }
             let new = (others + [Data("not text \(history.count) ".utf8) + [0xFF]]).randomElement(using: &random)!
             outside("writes \(String(decoding: new, as: UTF8.self))") { try new.write(to: note.url!) }
         case 3:
@@ -158,9 +178,15 @@ final class SafetyTests: XCTestCase {
         _ name: String, mayReplace: String? = nil, mayCreate: Bool = false, mayLoad: String? = nil,
         isTyping: Bool = false, isMove: Bool = false, _ action: () -> Void
     ) {
-        let (diskBefore, textBefore, wasWanted, before) = (disk(), note.editor.string, isWanted, note.status.question)
+        let (diskBefore, textBefore, wasWanted, before) = (disk(), text, isWanted, note.status.question)
         action()
-        let (diskAfter, text) = (disk(), note.editor.string)
+        let diskAfter = disk()
+        let hasLooked = before != nil || ["save", "look at the disk"].contains(name)
+        if !note.hasUnsavedText, !isMove, hasLooked, !isWanted || mayLoad != nil {
+            // The user wanted nothing else, so this may be another version.
+            if diskAfter == Self.mark + note.editor.string { hasMark = true } else if diskAfter == note.editor.string { hasMark = false }
+        }
+        let text = text
         history.append("\(name): file \(diskAfter ?? "none"), text \(text), \(note.status)")
 
         if !isMove, diskBefore != diskAfter {

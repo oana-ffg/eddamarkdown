@@ -137,11 +137,7 @@ final class NoteController {
         do {
             let disk = try FileContent(reading: url)
             status.readFailure = nil
-            // In a file that was written here, what reads as a byte order mark can be a U+FEFF in the text.
-            let isSameText = (disk.text as NSString).isEqual(editor.text) && (disk.stamp != known || disk.bom == bom)
-            if !status.isEdited, disk.stamp == known {
-                status = Status()
-            } else if !status.isEdited || isSameText {
+            if !status.isEdited || disk.matches(editor.text, bom: bom) {
                 take(disk)
             } else if case .conflict = status.question, !isAnswer {
                 // Stays about the version the user is being asked about, whatever is on disk now.
@@ -169,9 +165,14 @@ final class NoteController {
 
     private func take(_ disk: FileContent) {
         stopTimer()
-        // Merging forgets what can be undone, so only do it for a real change.
-        if !(disk.text as NSString).isEqual(editor.text) { editor.merge(disk.text) }
-        accept(disk)
+        if disk.matches(editor.text, bom: bom) {
+            // Keeps how this text is split into a mark and the rest.
+            known = disk.stamp
+        } else {
+            // Merging forgets what can be undone, so only do it for a real change.
+            if !(disk.text as NSString).isEqual(editor.text) { editor.merge(disk.text) }
+            accept(disk)
+        }
         status = Status()
     }
 
