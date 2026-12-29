@@ -23,11 +23,8 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
     private const int HardestCalculation = 24;
     private const string Service = "https://issue-intake.firefungames.workers.dev/v1/";
 
-    /// <summary>How long the service recognizes a report that arrives twice.</summary>
-    private static readonly TimeSpan Memory = TimeSpan.FromHours(23);
-
     private readonly HttpClient client = new(handler);
-    private readonly Dictionary<(string Message, string ReplyTo), (Guid Id, DateTime Started)> attempts = [];
+    private readonly Dictionary<(string Message, string ReplyTo), Guid> attempts = [];
     private DateTime retryAt;
 
     /// <summary>For the whole app, because a report that is sent again needs to be recognized.</summary>
@@ -46,17 +43,18 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
         {
             throw new IssueReportException($"The service needs a pause. {TryAgain()}");
         }
-        if (!attempts.TryGetValue((message, replyTo), out var attempt) || DateTime.UtcNow - attempt.Started > Memory)
+        if (!attempts.TryGetValue((message, replyTo), out var id))
         {
             // Trying the same report again keeps its number, so that it cannot arrive twice.
-            attempts[(message, replyTo)] = attempt = (Guid.NewGuid(), DateTime.UtcNow);
+            attempts[(message, replyTo)] = id = Guid.NewGuid();
         }
         try
         {
-            if (!await TrySend(attempt.Id, message, replyTo, cancel) && !await TrySend(attempt.Id, message, replyTo, cancel))
+            if (!await TrySend(id, message, replyTo, cancel) && !await TrySend(id, message, replyTo, cancel))
             {
                 throw new IssueReportException("The service did not accept the report. Try again.");
             }
+            attempts.Remove((message, replyTo));
         }
         catch (HttpRequestException error)
         {

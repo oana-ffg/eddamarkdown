@@ -23,18 +23,18 @@ final class IssueReporter {
     }()
     private static let service = URL(string: "https://issue-intake.firefungames.workers.dev/v1/")!
     private static let calculations = 0...24
-    /// How long the service recognizes a report that arrives twice.
-    private static let memory: TimeInterval = 23 * 3600
 
     private struct Draft: Hashable { var message, replyTo: String }
 
     private let transport: Transport
-    private var attempts: [Draft: (id: UUID, started: Date)] = [:]
+    private var attempts: [Draft: UUID] = [:]
     private var retryAt = Date.distantPast
 
     /// For the whole app, because a report that is sent again needs to be recognized.
     static let shared = {
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpCookieStorage = nil
+        let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
         return IssueReporter { try await session.data(for: $0) }
     }()
 
@@ -46,12 +46,14 @@ final class IssueReporter {
         guard .now >= retryAt else { throw IssueReportFailure("The service needs a pause. \(tryAgain)") }
         let draft = Draft(message: message, replyTo: replyTo)
         // Trying the same report again keeps its number, so that it cannot arrive twice.
-        var attempt = attempts[draft] ?? (UUID(), .now)
-        if Date.now.timeIntervalSince(attempt.started) > Self.memory { attempt = (UUID(), .now) }
-        attempts[draft] = attempt
+        let id = attempts[draft] ?? UUID()
+        attempts[draft] = id
         do {
-            if try await trySend(draft, id: attempt.id) { return }
-            if try await trySend(draft, id: attempt.id) { return }
+            // The second time is for a calculation that came too late.
+            for _ in 1...2 where try await trySend(draft, id: id) {
+                attempts[draft] = nil
+                return
+            }
         } catch let error as URLError {
             try Task.checkCancellation()
             throw IssueReportFailure("There is no connection to the service. \(error.localizedDescription)")

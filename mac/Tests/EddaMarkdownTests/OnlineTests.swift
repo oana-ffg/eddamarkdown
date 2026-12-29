@@ -156,8 +156,11 @@ final class OnlineTests: XCTestCase {
             let details = inner.map { [NSUnderlyingErrorKey: $0] }
             return Updates.isFailure(NSError(domain: SUSparkleErrorDomain, code: Int(code.rawValue), userInfo: details))
         }
+        let offline = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet, userInfo: [
+            NSUnderlyingErrorKey: NSError(domain: "kCFErrorDomainCFNetwork", code: -1009),
+        ])
         XCTAssertFalse(isFailure(.noUpdateError))
-        XCTAssertFalse(isFailure(.downloadError, because: URLError(.notConnectedToInternet) as NSError))
+        XCTAssertFalse(isFailure(.downloadError, because: offline))
         XCTAssertTrue(isFailure(.downloadError), "This is what an answer like 404 leads to.")
         XCTAssertTrue(isFailure(.signatureError))
         XCTAssertTrue(isFailure(.validationError))

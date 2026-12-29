@@ -6,12 +6,15 @@ ManifestDPIAware true
 RequestExecutionLevel user
 
 !include LogicLib.nsh
+!include FileFunc.nsh
 !include WordFunc.nsh
 
 !define APP "EddaMarkdown"
 ; Always this folder, because it is replaced as a whole.
 !define FOLDER "$LOCALAPPDATA\Programs\${APP}"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
+; Where the app keeps the setups that it downloads.
+!define DOWNLOADS "$LOCALAPPDATA\${APP}"
 !define RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
 
 Name "${APP}"
@@ -37,9 +40,11 @@ UninstPage instfiles
 
 ; Setups and uninstallers use the same folders, so only one may run. Windows releases the name when it ends.
 !macro BE_ALONE
-  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "${APP}.Setup") p .r0 ?e'
+  ReadEnvStr $0 USERNAME
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\${APP}.Setup.$0") p .r0 ?e'
   Pop $1
-  ${If} $1 = 183 ; ERROR_ALREADY_EXISTS
+  ${If} $0 = 0
+  ${OrIf} $1 = 183 ; ERROR_ALREADY_EXISTS
     !insertmacro FAIL "EddaMarkdown is already being installed or removed."
   ${EndIf}
 !macroend
@@ -74,15 +79,15 @@ Section
   ${If} ${Silent}
   ${AndIf} ${FileExists} "${FOLDER}\${APP}.exe"
     ; An update that waited may be older than what was installed meanwhile.
-    ReadRegStr $0 HKCU "${UNINSTALL}" "DisplayVersion"
+    ${GetFileVersion} "${FOLDER}\${APP}.exe" $0
     ${VersionCompare} "$0" "${VERSION}" $1
-    ${If} $1 <> 2
+    ${If} $1 = 1
       Quit
     ${EndIf}
   ${EndIf}
 
-  RMDir /r "${FOLDER}.new"
   ClearErrors
+  RMDir /r "${FOLDER}.new"
   SetOutPath "${FOLDER}.new"
   File /r "${SOURCE}/*"
   WriteUninstaller "${FOLDER}.new\uninstall.exe"
@@ -95,12 +100,19 @@ Section
   ${If} ${FileExists} "${FOLDER}\*.*"
     ; If the computer stops while the folders change places, Windows starts this again.
     WriteRegStr HKCU "${RUN_ONCE}" "${APP}" '"$EXEPATH" /S'
+    ${If} ${Errors}
+      !insertmacro FAIL "Windows did not allow the installation."
+    ${EndIf}
     !insertmacro MOVE_AWAY
   ${EndIf}
   ClearErrors
   Rename "${FOLDER}.new" "${FOLDER}"
   ${If} ${Errors}
+    ClearErrors
     Rename "${FOLDER}.old" "${FOLDER}"
+    ${IfNot} ${Errors}
+      DeleteRegValue HKCU "${RUN_ONCE}" "${APP}"
+    ${EndIf}
     !insertmacro FAIL "The new version of EddaMarkdown could not be put in place."
   ${EndIf}
   DeleteRegValue HKCU "${RUN_ONCE}" "${APP}"
@@ -135,11 +147,13 @@ Section Uninstall
   !insertmacro BE_ALONE
   SetOutPath "$TEMP"
   !insertmacro MOVE_AWAY
+  DeleteRegValue HKCU "${RUN_ONCE}" "${APP}"
+  ClearErrors
+  RMDir /r "${DOWNLOADS}"
   Delete "$SMPROGRAMS\${APP}.lnk"
   DeleteRegKey HKCU "${UNINSTALL}"
-  ClearErrors
   RMDir /r "${FOLDER}.old"
   ${If} ${Errors}
-    !insertmacro FAIL "EddaMarkdown is removed, except for some files in ${FOLDER}.old."
+    !insertmacro FAIL "EddaMarkdown is removed, except for some files next to ${FOLDER} or in the Start menu."
   ${EndIf}
 SectionEnd

@@ -73,7 +73,7 @@ The document is always the real Markdown source. Styling never changes the text,
 
 ## Releases
 
-`scripts/release.py` builds a release of the current commit on the developer's Mac: a universal Mac app, signed and notarized, and an installer around the Windows app that CI built and tested from the same commit. The version is the one in `Cargo.toml`.
+`scripts/release.py` builds a release of the current commit on the developer's Mac, in a fresh copy: a universal Mac app, signed and notarized, and an installer around the Windows app that CI built and tested from the same commit. The version is the one in `Cargo.toml`.
 
 ## Budgets
 

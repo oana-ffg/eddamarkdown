@@ -28,15 +28,14 @@ NOTARY_KEY = "apple/app-store-connect/ratatoskr-notarization/private-key"
 UPDATE_KEY = "eddamarkdown/release/sparkle-eddsa-private-key"
 LARGEST_APP = 5_000_000
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
-SIGN_UPDATE = ROOT / "mac/.build/artifacts/sparkle/Sparkle/bin/sign_update"
 WINDOWS_FILES = {
     "EddaMarkdown.exe", "EddaMarkdown.exe.config", "ICSharpCode.AvalonEdit.dll", "edda_core.dll",
     "LICENSE", "THIRD_PARTY_NOTICES.txt",
 }
 
 
-def run(*command, **options):
-    subprocess.run([str(part) for part in command], cwd=ROOT, check=True, **options)
+def run(*command, folder=ROOT, **options):
+    subprocess.run([str(part) for part in command], cwd=folder, check=True, **options)
 
 
 def output(*command, data=None):
@@ -56,14 +55,14 @@ def commit_to_release():
 
 def check_size(files):
     size = sum(path.stat().st_size for path in files if path.is_file() and not path.is_symlink())
-    if size > LARGEST_APP:
-        sys.exit(f"The installed app would have {size:,} bytes, and {LARGEST_APP:,} are allowed.")
+    if size >= LARGEST_APP:
+        sys.exit(f"The installed app would have {size:,} bytes, and it has to stay below {LARGEST_APP:,}.")
 
 
-def build_mac_app(signing_tool, folder):
+def build_mac_app(source, signing_tool, folder):
     """Returns the archive of the signed and notarized app."""
-    run("mac/build.sh", env=os.environ | {"ARCHS": "arm64 x86_64"})
-    app = ROOT / "mac/build/EddaMarkdown.app"
+    run("mac/build.sh", folder=source, env=os.environ | {"ARCHS": "arm64 x86_64"})
+    app = source / "mac/build/EddaMarkdown.app"
     sparkle = app / "Contents/Frameworks/Sparkle.framework"
     certificate = folder / "certificate.cer"
     run("gopass", "fscopy", CERTIFICATE, certificate)
@@ -92,7 +91,7 @@ def pack(app, archive):
     run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, archive)
 
 
-def build_windows_installer(commit, version, folder):
+def build_windows_installer(source, commit, version, folder):
     """Returns the installer for the Windows app that CI built and tested from this commit."""
     runs = json.loads(output(
         "gh", "run", "list", "--repo", REPOSITORY, "--workflow", "ci.yml", "--event", "push", "--branch", "main",
@@ -106,7 +105,8 @@ def build_windows_installer(commit, version, folder):
         sys.exit(f"The Windows app has unexpected files: {sorted(files ^ WINDOWS_FILES)}")
     check_size(app.iterdir())
     installer = folder / f"EddaMarkdown-{version}-setup.exe"
-    run("makensis", "-V2", "-WX", f"-DVERSION={version}", f"-DSOURCE={app}", f"-DOUTPUT={installer}", "windows/installer.nsi")
+    run("makensis", "-V2", "-WX", f"-DVERSION={version}", f"-DSOURCE={app}", f"-DOUTPUT={installer}",
+        source / "windows/installer.nsi")
     return installer
 
 
@@ -122,13 +122,14 @@ def update_key(public):
     return key
 
 
-def signature(path, key):
-    signed = output(SIGN_UPDATE, "--ed-key-file", "-", "-p", path, data=key + b"\n").decode().strip()
-    output(SIGN_UPDATE, "--verify", "--ed-key-file", "-", path, signed, data=key + b"\n")
+def signature(source, path, key):
+    tool = source / "mac/.build/artifacts/sparkle/Sparkle/bin/sign_update"
+    signed = output(tool, "--ed-key-file", "-", "-p", path, data=key + b"\n").decode().strip()
+    output(tool, "--verify", "--ed-key-file", "-", path, signed, data=key + b"\n")
     return signed
 
 
-def write_mac_feed(path, archive, version, minimum, key):
+def write_mac_feed(path, archive, version, minimum, signed):
     ET.register_namespace("sparkle", SPARKLE)
     feed = ET.Element("rss", version="2.0")
     channel = ET.SubElement(feed, "channel")
@@ -143,7 +144,7 @@ def write_mac_feed(path, archive, version, minimum, key):
         "url": f"https://github.com/{REPOSITORY}/releases/download/v{version}/{archive.name}",
         "length": str(archive.stat().st_size),
         "type": "application/octet-stream",
-        f"{{{SPARKLE}}}edSignature": signature(archive, key),
+        f"{{{SPARKLE}}}edSignature": signed,
     })
     ET.indent(feed)
     ET.ElementTree(feed).write(path, encoding="utf-8", xml_declaration=True)
@@ -158,24 +159,28 @@ def main():
     options = parser.parse_args()
 
     commit = commit_to_release()
-    version = re.search(r'^version = "(.+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.MULTILINE)[1]
+    folder = Path(tempfile.mkdtemp(prefix="eddamarkdown-release-"))
+    # Nobody else works in this copy while it builds.
+    source = folder / "source"
+    run("git", "clone", "--quiet", "--no-local", ROOT, source)
+    run("git", "checkout", "--quiet", "--detach", commit, folder=source)
+    version = re.search(r'^version = "(.+)"', (source / "Cargo.toml").read_text(encoding="utf-8"), re.MULTILINE)[1]
     if output("git", "ls-remote", "origin", f"refs/tags/v{version}"):
         sys.exit(f"There is a version {version} already. Change it in Cargo.toml.")
-    information = plistlib.loads((ROOT / "mac/Info.plist").read_bytes())
-    folder = Path(tempfile.mkdtemp(prefix=f"eddamarkdown-{version}-"))
+    information = plistlib.loads((source / "mac/Info.plist").read_bytes())
     key = update_key(information["SUPublicEDKey"])
-    installer = build_windows_installer(commit, version, folder)
-    archive = build_mac_app(options.signing_tool.resolve(), folder)
+    installer = build_windows_installer(source, commit, version, folder)
+    archive = build_mac_app(source, options.signing_tool.resolve(), folder)
 
     mac_feed = folder / "appcast.xml"
-    write_mac_feed(mac_feed, archive, version, information["LSMinimumSystemVersion"], key)
+    write_mac_feed(mac_feed, archive, version, information["LSMinimumSystemVersion"], signature(source, archive, key))
     windows_feed = folder / "windows.json"
     windows_feed.write_text(json.dumps({
         "version": version,
         "sha256": hashlib.sha256(installer.read_bytes()).hexdigest(),
     }), encoding="utf-8")
     windows_signature = folder / "windows.json.sig"
-    windows_signature.write_text(signature(windows_feed, key), encoding="utf-8")
+    windows_signature.write_text(signature(source, windows_feed, key), encoding="utf-8")
 
     files = [archive, installer, mac_feed, windows_feed, windows_signature]
     for file in files:
@@ -183,7 +188,9 @@ def main():
     if options.publish:
         if commit_to_release() != commit:
             sys.exit("The main branch changed during the build.")
-        run("gh", "release", "create", f"v{version}", *files, "--repo", REPOSITORY, "--target", commit,
+        # GitHub refuses this if the tag exists for another commit.
+        run("git", "push", "origin", f"{commit}:refs/tags/v{version}")
+        run("gh", "release", "create", f"v{version}", *files, "--repo", REPOSITORY, "--verify-tag",
             "--title", f"EddaMarkdown {version}", "--notes-file", options.notes.resolve())
 
 

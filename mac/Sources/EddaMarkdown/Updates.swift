@@ -69,12 +69,16 @@ final class Updates: NSObject, SPUUpdaterDelegate {
         return false
     }
 
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
+        if choice == .skip { UserDefaults.standard.removeObject(forKey: Self.expected) }
+    }
+
     /// Sparkle installs after the app has ended, so only the next start can tell whether that worked.
     private func reportLast() {
         guard let version = UserDefaults.standard.string(forKey: Self.expected) else { return }
         UserDefaults.standard.removeObject(forKey: Self.expected)
         if version.compare(IssueReporter.version, options: .numeric) == .orderedDescending {
-            onFailure("Version \(version) could not be installed. EddaMarkdown tries again.")
+            onFailure("Version \(version) could not be installed when EddaMarkdown closed.")
         }
     }
 
@@ -85,8 +89,9 @@ final class Updates: NSObject, SPUUpdaterDelegate {
         return cause(of: error).domain != NSURLErrorDomain
     }
 
-    /// Sparkle's own messages do not say more than that something went wrong.
+    /// Sparkle's own errors do not say more than that something went wrong, and may have the reason inside.
     private static func cause(of error: NSError) -> NSError {
-        error.underlyingErrors.first.map { cause(of: $0 as NSError) } ?? error
+        guard error.domain == SUSparkleErrorDomain, let inner = error.underlyingErrors.first else { return error }
+        return cause(of: inner as NSError)
     }
 }

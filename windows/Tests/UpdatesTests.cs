@@ -111,14 +111,18 @@ public class UpdatesTests
         await Create(Server(Newer, NewerSignature, Installer)).Check();
         var old = folder.Write("updates/1.2.0.exe", "the installer of this version");
 
+        // Another look finds the installer.
+        var again = Server(Newer, NewerSignature, Installer);
+        await Create(again).Check();
+        Assert.AreEqual(2, again.Requests.Count);
+
         // The app starts again, and is still the same version.
-        var server = Server(Newer, NewerSignature, Installer);
-        var updates = Create(server);
+        var updates = Create(Server(Newer, NewerSignature, Installer));
         updates.FinishLast();
-        Assert.AreEqual("Version 1.3.0 could not be installed. EddaMarkdown tries again when you close it.", failures.Single());
+        Assert.AreEqual("Version 1.3.0 could not be installed when EddaMarkdown closed.", failures.Single());
         Assert.IsFalse(File.Exists(old));
+        Assert.IsFalse(File.Exists(Downloaded));
         await updates.Check();
-        Assert.AreEqual(2, server.Requests.Count, "The installer is there already.");
         StringAssert.StartsWith(updates.Status, "Version 1.3.0 is ready.");
     }
 

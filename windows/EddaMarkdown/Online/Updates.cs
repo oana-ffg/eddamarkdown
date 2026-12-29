@@ -67,11 +67,11 @@ internal sealed class Updates
         var key = app.GetCustomAttributes<AssemblyMetadataAttribute>().Single(data => data.Key == "UpdateKey").Value;
         return new Updates(
             new HttpClientHandler(), Convert.FromBase64String(key), new Version(app.GetName().Version.ToString(3)),
-            Path.Combine(Path.GetTempPath(), "EddaMarkdown.Updates"));
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EddaMarkdown"));
     }
 
     /// <summary>
-    /// Looks at what the last update left. An installer that is still newer than the app did not get to replace it.
+    /// Removes what the last update left. An installer that is newer than the app did not get to replace it.
     /// </summary>
     public void FinishLast()
     {
@@ -83,8 +83,7 @@ internal sealed class Updates
         {
             if (Version.TryParse(Path.GetFileNameWithoutExtension(installer), out var version) && version > Current)
             {
-                Failed?.Invoke($"Version {version} could not be installed. EddaMarkdown tries again when you close it.");
-                continue;
+                Failed?.Invoke($"Version {version} could not be installed when EddaMarkdown closed.");
             }
             try
             {
@@ -92,7 +91,7 @@ internal sealed class Updates
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                // It has not quite ended. The next start removes it.
+                // It is still running. The next start removes it.
             }
         }
     }
