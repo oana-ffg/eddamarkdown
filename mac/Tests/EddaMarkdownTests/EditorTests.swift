@@ -42,7 +42,7 @@ The end.
 """
 
 /// Repeatable random numbers (xorshift), so a failure can be run again.
-private struct Seeded: RandomNumberGenerator {
+struct Seeded: RandomNumberGenerator {
     var state: UInt64
 
     mutating func next() -> UInt64 {
