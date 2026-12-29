@@ -4,3 +4,4 @@
 /windows/**/bin/
 /windows/**/obj/
 .DS_Store
+/mac/.build/

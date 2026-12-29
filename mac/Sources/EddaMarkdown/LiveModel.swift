@@ -1,0 +1,185 @@
+import AppKit
+import CEdda
+
+/// Source text that is shown as something else while the caret is on another line.
+struct Concealed {
+    enum Look: Equatable {
+        case hidden
+        case bullet
+        case checkbox(checked: Bool)
+        case quote(depth: Int)
+    }
+
+    var range: NSRange
+    var look: Look
+}
+
+/// A table and where its lines and cells are. Source line 1 is the `|---|` line, so source line
+/// `n` shows table row `n - 1` below the header.
+struct Table {
+    var range: NSRange
+    var columns: Int
+    var lines: [NSRange]
+    /// Positions of its cell spans in the analysis.
+    var cells: [Int]
+
+    /// The table row on a source line, or `nil` for the `|---|` line.
+    static func row(ofLine line: Int) -> Int? {
+        line == 1 ? nil : max(0, line - 1)
+    }
+}
+
+/// What the editor knows about the document: its structure and which lines show their source.
+final class LiveModel {
+    private(set) var analysis = Analysis()
+    private(set) var concealed: [Concealed] = []
+    private(set) var tables: [Table] = []
+    /// Whole lines. Everything in it shows its Markdown source.
+    var revealed = NSRange(location: 0, length: 0)
+
+    /// Analyzes the text again after an edit and returns the range whose look may have changed.
+    func update(_ text: NSString, edited: NSRange, delta: Int) -> NSRange {
+        let old = analysis.spans
+        analysis = Analysis(of: text)
+        collect(text)
+        let changed = Self.difference(old, analysis.spans, delta: delta)
+        // A new line break also starts a new line after the edit.
+        let touched = NSRange(location: edited.location, length: edited.length + 1)
+        let range = changed.map { NSUnionRange($0, touched) } ?? touched
+        let whole = NSRange(location: 0, length: text.length)
+        return text.lineRange(for: range.intersection(whole) ?? NSRange(location: text.length, length: 0))
+    }
+
+    /// The lines a selection touches, with the whole table if it touches one.
+    func lines(touching selection: NSRange, in text: NSString) -> NSRange {
+        let lines = text.lineRange(for: selection)
+        return tables.reduce(lines) { result, table in
+            let touches = selection.location <= NSMaxRange(table.range) && NSMaxRange(selection) >= table.range.location
+            return touches ? NSUnionRange(result, text.lineRange(for: table.range)) : result
+        }
+    }
+
+    func isRevealed(_ range: NSRange) -> Bool {
+        NSIntersectionRange(range, revealed).length > 0
+    }
+
+    /// The items to conceal that overlap a range, in order.
+    func concealed(in range: NSRange) -> some Sequence<Concealed> {
+        let first = concealed.partitioningIndex { NSMaxRange($0.range) > range.location }
+        return concealed[first...]
+            .prefix { $0.range.location < NSMaxRange(range) }
+            .lazy.filter { !self.isRevealed($0.range) }
+    }
+
+    /// The concealed table on a line, and which of its lines that is. Accepts the line break too.
+    func table(at index: Int) -> (table: Table, line: Int)? {
+        let position = tables.partitioningIndex { NSMaxRange($0.range) >= index }
+        guard position < tables.count, tables[position].range.location <= index,
+              !isRevealed(tables[position].range),
+              let line = tables[position].lines.lastIndex(where: { $0.location <= index }) else { return nil }
+        return (tables[position], line)
+    }
+
+    /// The innermost span of one of these kinds around a character.
+    func span(at index: Int, kinds: [Int]) -> EddaSpan? {
+        analysis.spans.last { kinds.contains($0.type) && $0.range.contains(index) }
+    }
+
+    /// The first span of this kind that covers any part of a range.
+    func span(of kind: Int, overlapping range: NSRange) -> EddaSpan? {
+        analysis.spans.first { $0.type == kind && NSIntersectionRange($0.range, range).length > 0 }
+    }
+
+    private func collect(_ text: NSString) {
+        concealed = []
+        tables = []
+        var marker = NSRange(location: 0, length: 0)
+        for (position, span) in analysis.spans.enumerated() {
+            switch span.type {
+            case EDDA_MARKER, EDDA_RULE:
+                conceal(span.range, .hidden)
+            case EDDA_LIST_MARKER:
+                marker = span.range
+                if span.a == 0, span.b == 0 { conceal(span.range, .bullet) }
+            case EDDA_TASK:
+                // The checkbox stands in for the bullet as well.
+                conceal(NSUnionRange(marker, span.range), .checkbox(checked: span.a == 1))
+            case EDDA_QUOTE_MARKER:
+                conceal(span.range, .quote(depth: Int(span.a)))
+            case EDDA_TABLE:
+                tables.append(Table(range: span.range, columns: Int(span.b), lines: text.lines(in: span.range), cells: []))
+            case EDDA_TABLE_CELL:
+                tables[tables.count - 1].cells.append(position)
+            default:
+                break
+            }
+        }
+        // Tables hide complete lines, so whatever is inside them needs no item of its own.
+        concealed.removeAll { item in
+            let next = tables.partitioningIndex { NSMaxRange($0.range) > item.range.location }
+            return next < tables.count && tables[next].range.location <= item.range.location
+        }
+        concealed += tables.flatMap { $0.lines.map { Concealed(range: $0, look: .hidden) } }
+        concealed.sort { $0.range.location < $1.range.location }
+    }
+
+    private func conceal(_ range: NSRange, _ look: Concealed.Look) {
+        concealed.append(Concealed(range: range, look: look))
+    }
+
+    /// Finds the spans that differ, skipping the equal ones at both ends. Spans after the edit
+    /// moved by `delta`.
+    static func difference(_ old: [EddaSpan], _ new: [EddaSpan], delta: Int) -> NSRange? {
+        let shared = min(old.count, new.count)
+        var start = 0
+        while start < shared, same(old[start], new[start], delta: 0) { start += 1 }
+        var end = 0
+        while end < shared - start, same(old[old.count - 1 - end], new[new.count - 1 - end], delta: delta) { end += 1 }
+
+        var range: NSRange?
+        func include(_ lower: Int, _ upper: Int) {
+            let part = NSRange(location: max(0, lower), length: max(0, upper - max(0, lower)))
+            range = range.map { NSUnionRange($0, part) } ?? part
+        }
+        for span in new[start..<(new.count - end)] { include(Int(span.start), Int(span.end)) }
+        // An old span may lie before or after the edit, so cover both places.
+        for span in old[start..<(old.count - end)] {
+            include(Int(span.start) + min(0, delta), Int(span.end) + max(0, delta))
+        }
+        return range
+    }
+
+    private static func same(_ old: EddaSpan, _ new: EddaSpan, delta: Int) -> Bool {
+        guard Int(old.start) + delta == Int(new.start), Int(old.end) + delta == Int(new.end),
+              old.kind == new.kind, old.align == new.align else { return false }
+        // For links, these are positions in the string table and do not affect the look.
+        return old.type == EDDA_LINK || old.type == EDDA_IMAGE || (old.a == new.a && old.b == new.b)
+    }
+}
+
+extension NSString {
+    /// The lines in a range, without their line breaks.
+    func lines(in range: NSRange) -> [NSRange] {
+        var lines: [NSRange] = []
+        var at = range.location
+        while at < NSMaxRange(range) {
+            var (next, end) = (0, 0)
+            getLineStart(nil, end: &next, contentsEnd: &end, for: NSRange(location: at, length: 0))
+            lines.append(NSRange(location: at, length: min(end, NSMaxRange(range)) - at))
+            at = next
+        }
+        return lines
+    }
+}
+
+extension Array {
+    /// The first index where the predicate holds, if it is false before and true from there on.
+    func partitioningIndex(where predicate: (Element) -> Bool) -> Int {
+        var (low, high) = (0, count)
+        while low < high {
+            let middle = (low + high) / 2
+            if predicate(self[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
+}

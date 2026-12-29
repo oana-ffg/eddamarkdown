@@ -1,0 +1,4 @@
+module CEdda {
+    header "../../../core/include/edda.h"
+    export *
+}
