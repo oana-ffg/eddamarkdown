@@ -5,8 +5,8 @@ import XCTest
 
 @MainActor
 final class OnlineTests: XCTestCase {
-    /// Answers to reports, in this order.
-    private var answers: [(Data, URLResponse)] = []
+    /// Answers to reports, in this order. None is a receipt.
+    private var answers: [(Data, URLResponse)?] = []
     private var reports: [[String: Any]] = []
     private var challenge = #"{"token":"t0ken","difficulty":10,"expiresAt":"2030-01-01T00:00:00Z"}"#
     private lazy var reporter = IssueReporter { [unowned self] request in try answer(request) }
@@ -19,7 +19,7 @@ final class OnlineTests: XCTestCase {
         XCTAssertEqual(request.url!.absoluteString, "https://issue-intake.firefungames.workers.dev/v1/reports")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
         reports.append(try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any])
-        return answers.removeFirst()
+        return answers.removeFirst() ?? json(#"{"ok":true,"reportId":"\#(reports.last!["reportId"]!)"}"#, 201)
     }
 
     private func json(
@@ -45,7 +45,7 @@ final class OnlineTests: XCTestCase {
     }
 
     func testReportHasWhatTheServiceNeeds() async throws {
-        answers = [json(#"{"ok":true}"#, 201), json(#"{"ok":true}"#, 201)]
+        answers = [nil, nil]
         try await reporter.send("It \"broke\"\n🐈", replyTo: "me@example.com")
         let report = reports[0]
         XCTAssertEqual(report["project"] as? String, "eddamarkdown")
@@ -66,7 +66,7 @@ final class OnlineTests: XCTestCase {
     }
 
     func testExpiredCalculationIsRepeatedOnce() async throws {
-        answers = [problem("invalid_challenge", 400), json(#"{"ok":true}"#)]
+        answers = [problem("invalid_challenge", 400), nil]
         try await reporter.send("text", replyTo: "")
         XCTAssertEqual(reports.count, 2)
         answers = [problem("invalid_challenge", 400), problem("invalid_challenge", 400)]
@@ -75,11 +75,12 @@ final class OnlineTests: XCTestCase {
     }
 
     func testOnlyTheSameReportKeepsItsNumber() async {
-        answers = Array(repeating: problem("service_unavailable", 503), count: 3)
-        for message in ["text", "text", "other text"] { await assertRefused(message, "could not deliver") }
+        answers = Array(repeating: problem("service_unavailable", 503), count: 4)
+        for message in ["text", "text", "other text", "text"] { await assertRefused(message, "could not deliver") }
         let numbers = reports.map { $0["reportId"] as! String }
         XCTAssertEqual(numbers[0], numbers[1])
         XCTAssertNotEqual(numbers[1], numbers[2])
+        XCTAssertEqual(numbers[0], numbers[3])
     }
 
     func testServiceGetsThePauseItAsksFor() async {
@@ -89,12 +90,34 @@ final class OnlineTests: XCTestCase {
         XCTAssertEqual(reports.count, 1)
     }
 
+    func testPauseCountsEvenWithABrokenAnswer() async {
+        answers = [json("not JSON", 429, headers: ["Retry-After": "300"])]
+        await assertRefused("text", "does not understand")
+        await assertRefused("text", "needs a pause")
+    }
+
+    func testOnlyAReceiptForThisReportCounts() async {
+        for receipt in ["<html>", "null", #"{"ok":true}"#, #"{"ok":true,"reportId":"6d2e5f45-7966-4aae-b65e-0edfad191f7b"}"#] {
+            answers = [json(receipt)]
+            await assertRefused("text", "does not understand")
+        }
+    }
+
+    func testImpossibleCalculationsAreRefused() async {
+        for impossible in ["null", #"{"token":"t","difficulty":-1}"#, #"{"token":"t","difficulty":25}"#] {
+            challenge = impossible
+            await assertRefused("text", "does not understand")
+        }
+        XCTAssertTrue(reports.isEmpty)
+    }
+
     func testProblemsAreExplained() async {
         answers = [
             problem("invalid_report", 400), problem("duplicate_report", 429), problem("delivery_failed", 502),
+            problem("report_pending", 409),
             json("<html>", 502, type: "text/html"), json("not JSON", 502),
         ]
-        for expected in ["email address", "a short time ago", "Try again later", "could not deliver", "does not understand"] {
+        for expected in ["email address", "a short time ago", "Try again later", "still delivering", "could not deliver", "does not understand"] {
             await assertRefused("text", expected)
         }
         reporter = IssueReporter { _ in throw URLError(.notConnectedToInternet) }
@@ -102,7 +125,7 @@ final class OnlineTests: XCTestCase {
     }
 
     func testClosingTheWindowStopsTheCalculation() async {
-        challenge = #"{"token":"t","difficulty":255}"#
+        challenge = #"{"token":"t","difficulty":24}"#
         let sending = Task { try await reporter.send("text", replyTo: "") }
         try? await Task.sleep(for: .milliseconds(50))
         sending.cancel()
@@ -127,11 +150,16 @@ final class OnlineTests: XCTestCase {
     }
 
     func testOnlyRealUpdateProblemsAreShown() {
-        func isFailure(_ code: SUError) -> Bool { Updates.isFailure(NSError(domain: SUSparkleErrorDomain, code: Int(code.rawValue))) }
+        func isFailure(_ code: SUError, because reason: NSError? = nil) -> Bool {
+            // Sparkle wraps the reason twice.
+            let inner = reason.map { NSError(domain: SUSparkleErrorDomain, code: Int(code.rawValue), userInfo: [NSUnderlyingErrorKey: $0]) }
+            let details = inner.map { [NSUnderlyingErrorKey: $0] }
+            return Updates.isFailure(NSError(domain: SUSparkleErrorDomain, code: Int(code.rawValue), userInfo: details))
+        }
         XCTAssertFalse(isFailure(.noUpdateError))
-        XCTAssertFalse(isFailure(.downloadError))
+        XCTAssertFalse(isFailure(.downloadError, because: URLError(.notConnectedToInternet) as NSError))
+        XCTAssertTrue(isFailure(.downloadError), "This is what an answer like 404 leads to.")
         XCTAssertTrue(isFailure(.signatureError))
         XCTAssertTrue(isFailure(.validationError))
-        XCTAssertTrue(Updates.isFailure(NSError(domain: NSCocoaErrorDomain, code: Int(SUError.noUpdateError.rawValue))))
     }
 }

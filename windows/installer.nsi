@@ -5,10 +5,14 @@ SetCompressor /SOLID lzma
 ManifestDPIAware true
 RequestExecutionLevel user
 
+!include LogicLib.nsh
+!include WordFunc.nsh
+
 !define APP "EddaMarkdown"
 ; Always this folder, because it is replaced as a whole.
 !define FOLDER "$LOCALAPPDATA\Programs\${APP}"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
+!define RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
 
 Name "${APP}"
 OutFile "${OUTPUT}"
@@ -25,6 +29,21 @@ Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
 
+!macro FAIL MESSAGE
+  MessageBox MB_OK|MB_ICONEXCLAMATION "${MESSAGE}" /SD IDOK
+  SetErrorLevel 2
+  Quit
+!macroend
+
+; Setups and uninstallers use the same folders, so only one may run. Windows releases the name when it ends.
+!macro BE_ALONE
+  System::Call 'kernel32::CreateMutexW(p 0, i 0, w "${APP}.Setup") p .r0 ?e'
+  Pop $1
+  ${If} $1 = 183 ; ERROR_ALREADY_EXISTS
+    !insertmacro FAIL "EddaMarkdown is already being installed or removed."
+  ${EndIf}
+!macroend
+
 ; Moves the installed version away. That works only when nothing uses it, so the app has ended then.
 !macro MOVE_AWAY
   RMDir /r "${FOLDER}.old"
@@ -38,37 +57,56 @@ UninstPage instfiles
     IntOp $0 $0 + 1
     ${If} $0 = 40
       RMDir /r "${FOLDER}.new"
-      MessageBox MB_OK|MB_ICONEXCLAMATION "EddaMarkdown is still in use. Close it and try again." /SD IDOK
-      SetErrorLevel 2
-      Quit
+      DeleteRegValue HKCU "${RUN_ONCE}" "${APP}"
+      !insertmacro FAIL "The installed EddaMarkdown cannot be replaced or removed. Close it and try again."
     ${EndIf}
     Sleep 500
   ${Loop}
 !macroend
 
-!include LogicLib.nsh
-
 Section
+  !insertmacro BE_ALONE
+  ${If} ${FileExists} "${FOLDER}.old\*.*"
+  ${AndIfNot} ${FileExists} "${FOLDER}\*.*"
+    ; An earlier setup was interrupted.
+    Rename "${FOLDER}.old" "${FOLDER}"
+  ${EndIf}
+  ${If} ${Silent}
+  ${AndIf} ${FileExists} "${FOLDER}\${APP}.exe"
+    ; An update that waited may be older than what was installed meanwhile.
+    ReadRegStr $0 HKCU "${UNINSTALL}" "DisplayVersion"
+    ${VersionCompare} "$0" "${VERSION}" $1
+    ${If} $1 <> 2
+      Quit
+    ${EndIf}
+  ${EndIf}
+
   RMDir /r "${FOLDER}.new"
+  ClearErrors
   SetOutPath "${FOLDER}.new"
   File /r "${SOURCE}/*"
   WriteUninstaller "${FOLDER}.new\uninstall.exe"
+  ${If} ${Errors}
+    !insertmacro FAIL "The files of EddaMarkdown could not be written."
+  ${EndIf}
   ; The current folder cannot be renamed.
   SetOutPath "$TEMP"
 
   ${If} ${FileExists} "${FOLDER}\*.*"
+    ; If the computer stops while the folders change places, Windows starts this again.
+    WriteRegStr HKCU "${RUN_ONCE}" "${APP}" '"$EXEPATH" /S'
     !insertmacro MOVE_AWAY
   ${EndIf}
   ClearErrors
   Rename "${FOLDER}.new" "${FOLDER}"
   ${If} ${Errors}
     Rename "${FOLDER}.old" "${FOLDER}"
-    MessageBox MB_OK|MB_ICONSTOP "The new version of EddaMarkdown could not be put in place." /SD IDOK
-    SetErrorLevel 2
-    Quit
+    !insertmacro FAIL "The new version of EddaMarkdown could not be put in place."
   ${EndIf}
+  DeleteRegValue HKCU "${RUN_ONCE}" "${APP}"
   RMDir /r "${FOLDER}.old"
 
+  ClearErrors
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "${FOLDER}\${APP}.exe"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "${APP}"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
@@ -81,6 +119,9 @@ Section
   WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" $0
   WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
+  ${If} ${Errors}
+    !insertmacro FAIL "EddaMarkdown is installed, but not in the Start menu or the list of apps. Run this setup again."
+  ${EndIf}
 SectionEnd
 
 Function .onInstSuccess
@@ -91,9 +132,14 @@ FunctionEnd
 
 ; Notes and settings stay.
 Section Uninstall
+  !insertmacro BE_ALONE
   SetOutPath "$TEMP"
   !insertmacro MOVE_AWAY
-  RMDir /r "${FOLDER}.old"
   Delete "$SMPROGRAMS\${APP}.lnk"
   DeleteRegKey HKCU "${UNINSTALL}"
+  ClearErrors
+  RMDir /r "${FOLDER}.old"
+  ${If} ${Errors}
+    !insertmacro FAIL "EddaMarkdown is removed, except for some files in ${FOLDER}.old."
+  ${EndIf}
 SectionEnd

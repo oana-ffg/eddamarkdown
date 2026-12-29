@@ -26,6 +26,7 @@ CERTIFICATE = "apple/developer-id-application/certificate"
 SIGNING_KEY = "apple/developer-id-application/private-key"
 NOTARY_KEY = "apple/app-store-connect/ratatoskr-notarization/private-key"
 UPDATE_KEY = "eddamarkdown/release/sparkle-eddsa-private-key"
+LARGEST_APP = 5_000_000
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 SIGN_UPDATE = ROOT / "mac/.build/artifacts/sparkle/Sparkle/bin/sign_update"
 WINDOWS_FILES = {
@@ -53,6 +54,12 @@ def commit_to_release():
     return commit
 
 
+def check_size(files):
+    size = sum(path.stat().st_size for path in files if path.is_file() and not path.is_symlink())
+    if size > LARGEST_APP:
+        sys.exit(f"The installed app would have {size:,} bytes, and {LARGEST_APP:,} are allowed.")
+
+
 def build_mac_app(signing_tool, folder):
     """Returns the archive of the signed and notarized app."""
     run("mac/build.sh", env=os.environ | {"ARCHS": "arm64 x86_64"})
@@ -74,6 +81,7 @@ def build_mac_app(signing_tool, folder):
     run("codesign", "--verify", "--deep", "--strict", app)
     run("spctl", "--assess", "--type", "execute", app)
     run("lipo", app / "Contents/MacOS/EddaMarkdown", "-verify_arch", "arm64", "x86_64")
+    check_size(app.rglob("*"))
     # Again, now with Apple's ticket in it.
     archive.unlink()
     pack(app, archive)
@@ -96,6 +104,7 @@ def build_windows_installer(commit, version, folder):
     files = {str(path.relative_to(app)) for path in app.rglob("*")}
     if files != WINDOWS_FILES:
         sys.exit(f"The Windows app has unexpected files: {sorted(files ^ WINDOWS_FILES)}")
+    check_size(app.iterdir())
     installer = folder / f"EddaMarkdown-{version}-setup.exe"
     run("makensis", "-V2", "-WX", f"-DVERSION={version}", f"-DSOURCE={app}", f"-DOUTPUT={installer}", "windows/installer.nsi")
     return installer
@@ -150,6 +159,8 @@ def main():
 
     commit = commit_to_release()
     version = re.search(r'^version = "(.+)"', (ROOT / "Cargo.toml").read_text(encoding="utf-8"), re.MULTILINE)[1]
+    if output("git", "ls-remote", "origin", f"refs/tags/v{version}"):
+        sys.exit(f"There is a version {version} already. Change it in Cargo.toml.")
     information = plistlib.loads((ROOT / "mac/Info.plist").read_bytes())
     folder = Path(tempfile.mkdtemp(prefix=f"eddamarkdown-{version}-"))
     key = update_key(information["SUPublicEDKey"])
@@ -170,6 +181,8 @@ def main():
     for file in files:
         print(f"{file} ({file.stat().st_size:,} bytes)")
     if options.publish:
+        if commit_to_release() != commit:
+            sys.exit("The main branch changed during the build.")
         run("gh", "release", "create", f"v{version}", *files, "--repo", REPOSITORY, "--target", commit,
             "--title", f"EddaMarkdown {version}", "--notes-file", options.notes.resolve())
 

@@ -23,7 +23,9 @@ public class UpdatesTests
     private readonly TemporaryFolder folder = new();
     private readonly List<string> failures = [];
 
-    private string Downloaded => Path.Combine(folder.Location, "setup.exe");
+    private string Downloads => Path.Combine(folder.Location, "updates");
+
+    private string Downloaded => Path.Combine(Downloads, "1.3.0.exe");
 
     [TestCleanup]
     public void RemoveFolder() => folder.Dispose();
@@ -77,7 +79,7 @@ public class UpdatesTests
         var isConnected = false;
         var server = Server(Newer, NewerSignature, Installer);
         var updates = Create(new StubServer((request, body) =>
-            isConnected ? server.Answer(request, body) : throw new HttpRequestException("No network.")));
+            isConnected ? server.Answer(request, body) : throw new HttpRequestException("Failed.", new IOException("No network."))));
         await updates.Check();
         Assert.AreEqual("Could not look for a new version. No network.", updates.Status);
         Assert.AreEqual(0, failures.Count);
@@ -96,6 +98,31 @@ public class UpdatesTests
     }
 
     [TestMethod]
+    public async Task AProblemOnTheServerIsShown()
+    {
+        var updates = Create(new StubServer((_, _) => new HttpResponseMessage(HttpStatusCode.NotFound)));
+        await updates.Check();
+        StringAssert.Contains(failures.Single(), "404");
+    }
+
+    [TestMethod]
+    public async Task AnUpdateThatDidNotWorkIsReportedAndTriedAgain()
+    {
+        await Create(Server(Newer, NewerSignature, Installer)).Check();
+        var old = folder.Write("updates/1.2.0.exe", "the installer of this version");
+
+        // The app starts again, and is still the same version.
+        var server = Server(Newer, NewerSignature, Installer);
+        var updates = Create(server);
+        updates.FinishLast();
+        Assert.AreEqual("Version 1.3.0 could not be installed. EddaMarkdown tries again when you close it.", failures.Single());
+        Assert.IsFalse(File.Exists(old));
+        await updates.Check();
+        Assert.AreEqual(2, server.Requests.Count, "The installer is there already.");
+        StringAssert.StartsWith(updates.Status, "Version 1.3.0 is ready.");
+    }
+
+    [TestMethod]
     public void TheAppHasAKey()
     {
         var updates = Updates.ForThisApp();
@@ -105,7 +132,7 @@ public class UpdatesTests
 
     private Updates Create(StubServer server)
     {
-        var updates = new Updates(server, Convert.FromBase64String(Key), new Version(1, 2, 0), Downloaded);
+        var updates = new Updates(server, Convert.FromBase64String(Key), new Version(1, 2, 0), Downloads);
         updates.Failed += failures.Add;
         return updates;
     }

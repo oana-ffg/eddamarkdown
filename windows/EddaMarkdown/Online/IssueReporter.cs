@@ -20,16 +20,18 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
 {
     public const string Issues = "https://github.com/oana-ffg/eddamarkdown/issues";
     public const int LongestMessage = 4000;
+    private const int HardestCalculation = 24;
     private const string Service = "https://issue-intake.firefungames.workers.dev/v1/";
 
     /// <summary>How long the service recognizes a report that arrives twice.</summary>
     private static readonly TimeSpan Memory = TimeSpan.FromHours(23);
 
     private readonly HttpClient client = new(handler);
-    private (string Message, string ReplyTo) last;
-    private Guid id;
-    private DateTime started;
+    private readonly Dictionary<(string Message, string ReplyTo), (Guid Id, DateTime Started)> attempts = [];
     private DateTime retryAt;
+
+    /// <summary>For the whole app, because a report that is sent again needs to be recognized.</summary>
+    public static IssueReporter Shared { get; } = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 
     public static string Version { get; } = typeof(IssueReporter).Assembly.GetName().Version.ToString(3);
 
@@ -44,14 +46,14 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
         {
             throw new IssueReportException($"The service needs a pause. {TryAgain()}");
         }
-        if (last != (message, replyTo) || DateTime.UtcNow - started > Memory)
+        if (!attempts.TryGetValue((message, replyTo), out var attempt) || DateTime.UtcNow - attempt.Started > Memory)
         {
             // Trying the same report again keeps its number, so that it cannot arrive twice.
-            (last, id, started) = ((message, replyTo), Guid.NewGuid(), DateTime.UtcNow);
+            attempts[(message, replyTo)] = attempt = (Guid.NewGuid(), DateTime.UtcNow);
         }
         try
         {
-            if (!await TrySend(message, replyTo, cancel) && !await TrySend(message, replyTo, cancel))
+            if (!await TrySend(attempt.Id, message, replyTo, cancel) && !await TrySend(attempt.Id, message, replyTo, cancel))
             {
                 throw new IssueReportException("The service did not accept the report. Try again.");
             }
@@ -71,14 +73,19 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
     }
 
     /// <summary>Returns false if the calculation came too late, which a new one can fix.</summary>
-    private async Task<bool> TrySend(string message, string replyTo, CancellationToken cancel)
+    private async Task<bool> TrySend(Guid id, string message, string replyTo, CancellationToken cancel)
     {
         using var question = await client.GetAsync(Service + "challenge", cancel);
+        ReadPause(question);
         if (!question.IsSuccessStatusCode)
         {
             throw Refusal(question, await ErrorCode(question));
         }
-        var challenge = Json.Read<Challenge>(await question.Content.ReadAsByteArrayAsync())!;
+        var challenge = Json.Read<Challenge>(await question.Content.ReadAsByteArrayAsync());
+        if (challenge.Difficulty is < 0 or > HardestCalculation)
+        {
+            throw new SerializationException("The calculation is not possible.");
+        }
         var nonce = await Task.Run(() => Solve(challenge.Token, challenge.Difficulty, cancel), cancel);
         using var body = new ByteArrayContent(Json.Write(new Report
         {
@@ -92,9 +99,13 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
         }));
         body.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         using var answer = await client.PostAsync(Service + "reports", body, cancel);
+        ReadPause(answer);
         if (answer.IsSuccessStatusCode)
         {
-            return true;
+            var receipt = Json.Read<Receipt>(await answer.Content.ReadAsByteArrayAsync());
+            return receipt.IsAccepted && Guid.TryParse(receipt.Id, out var accepted) && accepted == id
+                ? true
+                : throw new SerializationException("The receipt is for something else.");
         }
         var code = await ErrorCode(answer);
         return code == "invalid_challenge" ? false : throw Refusal(answer, code);
@@ -102,23 +113,25 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
 
     private static async Task<string?> ErrorCode(HttpResponseMessage answer) =>
         answer.Content.Headers.ContentType?.MediaType == "application/json"
-            ? Json.Read<Problem>(await answer.Content.ReadAsByteArrayAsync())!.Error
+            ? Json.Read<Problem>(await answer.Content.ReadAsByteArrayAsync()).Error
             : null;
 
     /// <summary>What to tell the user.</summary>
-    private IssueReportException Refusal(HttpResponseMessage answer, string? code)
+    private IssueReportException Refusal(HttpResponseMessage answer, string? code) => (answer.StatusCode, code) switch
+    {
+        (HttpStatusCode.BadRequest, _) => new("The service did not accept the report. Is the email address right?"),
+        (_, "duplicate_report") => new("The same report was sent a short time ago, so this one was not sent."),
+        (_, "rate_limited") => new($"The service got too many reports. {TryAgain()}"),
+        (_, "report_pending") => new($"The service is still delivering this report. {TryAgain()}"),
+        _ => new($"The service could not deliver the report. {TryAgain()}"),
+    };
+
+    private void ReadPause(HttpResponseMessage answer)
     {
         if (answer.Headers.RetryAfter?.Delta is { } delay)
         {
             retryAt = DateTime.UtcNow + delay;
         }
-        return (answer.StatusCode, code) switch
-        {
-            (HttpStatusCode.BadRequest, _) => new("The service did not accept the report. Is the email address right?"),
-            (_, "duplicate_report") => new("The same report was sent a short time ago, so this one was not sent."),
-            (_, "rate_limited") => new($"The service got too many reports. {TryAgain()}"),
-            _ => new($"The service could not deliver the report. {TryAgain()}"),
-        };
     }
 
     private string TryAgain() =>
@@ -148,6 +161,16 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
 
         [DataMember(Name = "difficulty", IsRequired = true)]
         public int Difficulty { get; set; }
+    }
+
+    [DataContract]
+    private sealed class Receipt
+    {
+        [DataMember(Name = "ok")]
+        public bool IsAccepted { get; set; }
+
+        [DataMember(Name = "reportId")]
+        public string? Id { get; set; }
     }
 
     [DataContract]

@@ -18,19 +18,23 @@ internal sealed class Updates
     private const string Releases = "https://github.com/oana-ffg/eddamarkdown/releases/";
     private readonly HttpClient client;
     private readonly byte[] key;
-    private readonly string installer;
-    private string? readyHash;
+    private readonly string downloads;
+    private (string Installer, string Hash)? ready;
     private bool isBusy;
 
     /// <param name="handler">What requests go through.</param>
     /// <param name="key">The public key that the feed must be signed with.</param>
     /// <param name="current">The version that is running.</param>
-    /// <param name="installer">Where to keep the downloaded installer.</param>
-    public Updates(HttpMessageHandler handler, byte[] key, Version current, string installer)
+    /// <param name="downloads">The folder for downloaded installers.</param>
+    public Updates(HttpMessageHandler handler, byte[] key, Version current, string downloads)
     {
+        if (key.Length != 32)
+        {
+            throw new ArgumentException("This is not an Ed25519 key.", nameof(key));
+        }
         client = new HttpClient(handler) { MaxResponseContentBufferSize = 50_000_000 };
         this.key = key;
-        this.installer = installer;
+        this.downloads = downloads;
         Current = current;
         Status = "";
     }
@@ -39,8 +43,8 @@ internal sealed class Updates
     public event Action? Changed;
 
     /// <summary>
-    /// An update is not what it should be, or could not be kept. Without a connection there is only a
-    /// <see cref="Status"/>, because that happens all the time.
+    /// An update did not work. Without a connection there is only a <see cref="Status"/>, because that happens
+    /// all the time.
     /// </summary>
     public event Action<string>? Failed;
 
@@ -49,8 +53,13 @@ internal sealed class Updates
     /// <summary>What the last check found, for the user.</summary>
     public string Status { get; private set; }
 
-    /// <summary>Only the installer puts an uninstaller next to the app. Other copies are nobody's to replace.</summary>
-    public static bool IsInstalled => File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "uninstall.exe"));
+    /// <summary>Whether this is the copy that the installer replaces.</summary>
+    public static bool IsInstalled { get; } =
+        File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "uninstall.exe"))
+        && string.Equals(
+            AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\EddaMarkdown"),
+            StringComparison.OrdinalIgnoreCase);
 
     public static Updates ForThisApp()
     {
@@ -58,12 +67,39 @@ internal sealed class Updates
         var key = app.GetCustomAttributes<AssemblyMetadataAttribute>().Single(data => data.Key == "UpdateKey").Value;
         return new Updates(
             new HttpClientHandler(), Convert.FromBase64String(key), new Version(app.GetName().Version.ToString(3)),
-            Path.Combine(Path.GetTempPath(), "EddaMarkdown-setup.exe"));
+            Path.Combine(Path.GetTempPath(), "EddaMarkdown.Updates"));
+    }
+
+    /// <summary>
+    /// Looks at what the last update left. An installer that is still newer than the app did not get to replace it.
+    /// </summary>
+    public void FinishLast()
+    {
+        if (!Directory.Exists(downloads))
+        {
+            return;
+        }
+        foreach (var installer in Directory.GetFiles(downloads))
+        {
+            if (Version.TryParse(Path.GetFileNameWithoutExtension(installer), out var version) && version > Current)
+            {
+                Failed?.Invoke($"Version {version} could not be installed. EddaMarkdown tries again when you close it.");
+                continue;
+            }
+            try
+            {
+                File.Delete(installer);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // It has not quite ended. The next start removes it.
+            }
+        }
     }
 
     public async Task Check()
     {
-        if (isBusy || readyHash is not null)
+        if (isBusy || ready is not null)
         {
             return;
         }
@@ -73,12 +109,12 @@ internal sealed class Updates
         {
             Report(await Download());
         }
-        catch (Exception error) when (error is HttpRequestException or TaskCanceledException)
+        catch (Exception error) when (error is HttpRequestException { InnerException: not null } or TaskCanceledException)
         {
             Report($"Could not look for a new version. {(error.InnerException ?? error).Message}");
         }
         catch (Exception error) when (error
-            is InvalidDataException or FormatException or SerializationException or IOException or UnauthorizedAccessException)
+            is HttpRequestException or InvalidDataException or FormatException or SerializationException or IOException or UnauthorizedAccessException)
         {
             Report($"The update failed. {error.Message}");
             Failed?.Invoke(Status);
@@ -92,13 +128,13 @@ internal sealed class Updates
     /// <summary>Starts the installer if there is one. It waits until the app has ended.</summary>
     public void Install()
     {
-        if (readyHash is null)
+        if (ready is not var (installer, hash))
         {
             return;
         }
         // Nobody can change the file between this look and the start.
         using var file = File.Open(installer, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (Hash(file) != readyHash)
+        if (Hash(file) != hash)
         {
             throw new InvalidDataException("Another program changed the downloaded installer.");
         }
@@ -114,23 +150,38 @@ internal sealed class Updates
         {
             throw new InvalidDataException("Its signature is wrong, so nothing was installed.");
         }
-        var latest = Json.Read<Feed>(feed)!;
+        var latest = Json.Read<Feed>(feed);
         var version = Version.Parse(latest.Version);
         if (version <= Current)
         {
             return "This is the newest version.";
         }
-        var setup = await client.GetByteArrayAsync($"{Releases}download/v{version}/EddaMarkdown-{version}-setup.exe");
-        using (var stream = new MemoryStream(setup))
+        var installer = Path.Combine(downloads, $"{version}.exe");
+        if (!IsDownloaded(installer, latest.Sha256))
         {
-            if (Hash(stream) != latest.Sha256)
+            var setup = await client.GetByteArrayAsync($"{Releases}download/v{version}/EddaMarkdown-{version}-setup.exe");
+            using (var stream = new MemoryStream(setup))
             {
-                throw new InvalidDataException("The download is damaged, so nothing was installed.");
+                if (Hash(stream) != latest.Sha256)
+                {
+                    throw new InvalidDataException("The download is damaged, so nothing was installed.");
+                }
             }
+            Directory.CreateDirectory(downloads);
+            File.WriteAllBytes(installer, setup);
         }
-        File.WriteAllBytes(installer, setup);
-        readyHash = latest.Sha256;
+        ready = (installer, latest.Sha256);
         return $"Version {version} is ready. It is installed when you close EddaMarkdown.";
+    }
+
+    private static bool IsDownloaded(string installer, string hash)
+    {
+        if (!File.Exists(installer))
+        {
+            return false;
+        }
+        using var file = File.OpenRead(installer);
+        return Hash(file) == hash;
     }
 
     private void Report(string status)

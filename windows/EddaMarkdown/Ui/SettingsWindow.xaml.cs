@@ -1,4 +1,3 @@
-using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -37,7 +36,7 @@ internal sealed partial class SettingsWindow : Window
         UpdatesBox.IsEnabled = Updates.IsInstalled;
         UpdateButton.IsEnabled = Updates.IsInstalled;
         UpdateButton.Click += async (_, _) => await updates.Check();
-        ReportButton.Click += (_, _) => new ReportWindow(this, new IssueReporter(new HttpClientHandler())).ShowDialog();
+        ReportButton.Click += (_, _) => new ReportWindow(this, IssueReporter.Shared).ShowDialog();
         AddButton.Click += (_, _) => addFolders();
         RemoveButton.Click += (_, _) => settings.Update(values => values.Folders.RemoveAt(Folders.SelectedIndex));
         UpButton.Click += (_, _) => Move(-1);

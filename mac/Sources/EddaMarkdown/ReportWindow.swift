@@ -2,7 +2,6 @@ import AppKit
 
 /// Sends a report to the developer. What the user wrote stays here until it has arrived.
 final class ReportWindow: NSWindowController, NSWindowDelegate, NSTextViewDelegate {
-    private let reporter = IssueReporter()
     private let scroll = NSTextView.scrollableTextView()
     private let reply = NSTextField()
     private let status = NSTextField(wrappingLabelWithString: "")
@@ -76,7 +75,7 @@ final class ReportWindow: NSWindowController, NSWindowDelegate, NSTextViewDelega
         show("Sending…")
         sending = Task {
             do {
-                try await reporter.send(text, replyTo: trimmed(reply.stringValue))
+                try await IssueReporter.shared.send(text, replyTo: trimmed(reply.stringValue))
                 show("Your report has arrived. Thank you!")
             } catch is CancellationError {
                 // The window is closed.

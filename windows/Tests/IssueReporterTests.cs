@@ -11,16 +11,16 @@ namespace EddaMarkdown.Tests;
 [TestClass]
 public class IssueReporterTests
 {
-    /// <summary>Answers to reports, in this order.</summary>
-    private readonly Queue<HttpResponseMessage> answers = new();
+    /// <summary>Answers to reports with a number, in this order.</summary>
+    private readonly Queue<Func<string, HttpResponseMessage>> answers = new();
     private readonly StubServer server;
     private readonly IssueReporter reporter;
 
     public IssueReporterTests()
     {
-        server = new((request, _) => request.Method == HttpMethod.Get
+        server = new((request, body) => request.Method == HttpMethod.Get
             ? Json("{\"token\":\"t0ken\",\"difficulty\":10,\"expiresAt\":\"2030-01-01T00:00:00Z\"}")
-            : answers.Dequeue());
+            : answers.Dequeue()(Field(body, "reportId")));
         reporter = new IssueReporter(server);
     }
 
@@ -29,7 +29,7 @@ public class IssueReporterTests
     [TestMethod]
     public async Task AReportHasWhatTheServiceNeeds()
     {
-        answers.Enqueue(Json("{\"ok\":true}", HttpStatusCode.Created));
+        answers.Enqueue(Receipt);
         await reporter.Send("It \"broke\"\n🐈", "me@example.com", CancellationToken.None);
         var report = Reports.Single();
         StringAssert.Contains(report, "\"project\":\"eddamarkdown\"");
@@ -47,7 +47,7 @@ public class IssueReporterTests
     [TestMethod]
     public async Task WithoutAnAddressThereIsNoField()
     {
-        answers.Enqueue(Json("{\"ok\":true}", HttpStatusCode.Created));
+        answers.Enqueue(Receipt);
         await reporter.Send("text", "", CancellationToken.None);
         Assert.DoesNotContain("replyTo", Reports.Single());
     }
@@ -55,13 +55,13 @@ public class IssueReporterTests
     [TestMethod]
     public async Task AnExpiredCalculationIsRepeatedOnce()
     {
-        answers.Enqueue(Problem("invalid_challenge", HttpStatusCode.BadRequest));
-        answers.Enqueue(Json("{\"ok\":true}"));
+        answers.Enqueue(_ => Problem("invalid_challenge", HttpStatusCode.BadRequest));
+        answers.Enqueue(Receipt);
         await reporter.Send("text", "", CancellationToken.None);
         Assert.AreEqual(2, Reports.Count());
 
-        answers.Enqueue(Problem("invalid_challenge", HttpStatusCode.BadRequest));
-        answers.Enqueue(Problem("invalid_challenge", HttpStatusCode.BadRequest));
+        answers.Enqueue(_ => Problem("invalid_challenge", HttpStatusCode.BadRequest));
+        answers.Enqueue(_ => Problem("invalid_challenge", HttpStatusCode.BadRequest));
         await Refused("other text", "did not accept");
         Assert.AreEqual(4, Reports.Count());
     }
@@ -69,16 +69,18 @@ public class IssueReporterTests
     [TestMethod]
     public async Task OnlyTheSameReportKeepsItsNumber()
     {
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < 4; i++)
         {
-            answers.Enqueue(Problem("service_unavailable", HttpStatusCode.ServiceUnavailable));
+            answers.Enqueue(_ => Problem("service_unavailable", HttpStatusCode.ServiceUnavailable));
         }
         await Refused("text", "could not deliver");
         await Refused("text", "could not deliver");
         await Refused("other text", "could not deliver");
+        await Refused("text", "could not deliver");
         var numbers = Reports.Select(report => Field(report, "reportId")).ToArray();
         Assert.AreEqual(numbers[0], numbers[1]);
         Assert.AreNotEqual(numbers[1], numbers[2]);
+        Assert.AreEqual(numbers[0], numbers[3]);
     }
 
     [TestMethod]
@@ -86,7 +88,7 @@ public class IssueReporterTests
     {
         var answer = Problem("rate_limited", (HttpStatusCode)429);
         answer.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromMinutes(5));
-        answers.Enqueue(answer);
+        answers.Enqueue(_ => answer);
         await Refused("text", "too many reports. Try again after");
         await Refused("text", "needs a pause");
         Assert.AreEqual(1, Reports.Count());
@@ -95,20 +97,53 @@ public class IssueReporterTests
     [TestMethod]
     [DataRow(400, "invalid_report", "email address")]
     [DataRow(429, "duplicate_report", "a short time ago")]
+    [DataRow(409, "report_pending", "still delivering")]
     [DataRow(502, "delivery_failed", "Try again later")]
     public async Task ProblemsAreExplained(int status, string code, string expected)
     {
-        answers.Enqueue(Problem(code, (HttpStatusCode)status));
+        answers.Enqueue(_ => Problem(code, (HttpStatusCode)status));
         await Refused("text", expected);
     }
 
     [TestMethod]
     public async Task OtherAnswersAreExplained()
     {
-        answers.Enqueue(StubServer.Text("<html>", HttpStatusCode.BadGateway, "text/html"));
+        answers.Enqueue(_ => StubServer.Text("<html>", HttpStatusCode.BadGateway, "text/html"));
         await Refused("text", "could not deliver");
-        answers.Enqueue(Json("not JSON", HttpStatusCode.BadGateway));
+        answers.Enqueue(_ => Json("not JSON", HttpStatusCode.BadGateway));
         await Refused("text", "does not understand");
+    }
+
+    [TestMethod]
+    [DataRow("<html>")]
+    [DataRow("null")]
+    [DataRow("{\"ok\":true}")]
+    [DataRow("{\"ok\":true,\"reportId\":\"6d2e5f45-7966-4aae-b65e-0edfad191f7b\"}")]
+    public async Task OnlyAReceiptForThisReportCounts(string receipt)
+    {
+        answers.Enqueue(_ => Json(receipt));
+        await Refused("text", "does not understand");
+    }
+
+    [TestMethod]
+    [DataRow("null")]
+    [DataRow("{\"token\":\"t\",\"difficulty\":-1}")]
+    [DataRow("{\"token\":\"t\",\"difficulty\":25}")]
+    public async Task ImpossibleCalculationsAreRefused(string challenge)
+    {
+        var reporter = new IssueReporter(new StubServer((_, _) => Json(challenge)));
+        var error = await Assert.ThrowsExactlyAsync<IssueReportException>(() => reporter.Send("text", "", CancellationToken.None));
+        StringAssert.Contains(error.Message, "does not understand");
+    }
+
+    [TestMethod]
+    public async Task APauseCountsEvenWithABrokenAnswer()
+    {
+        var answer = Json("not JSON", (HttpStatusCode)429);
+        answer.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromMinutes(5));
+        answers.Enqueue(_ => answer);
+        await Refused("text", "does not understand");
+        await Refused("text", "needs a pause");
     }
 
     [TestMethod]
@@ -126,7 +161,7 @@ public class IssueReporterTests
         var hard = new IssueReporter(new StubServer((_, _) =>
         {
             closing.CancelAfter(50);
-            return Json("{\"token\":\"t\",\"difficulty\":255}");
+            return Json("{\"token\":\"t\",\"difficulty\":24}");
         }));
         await Assert.ThrowsAsync<OperationCanceledException>(() => hard.Send("text", "", closing.Token));
     }
@@ -138,6 +173,8 @@ public class IssueReporterTests
     }
 
     private static string Field(string json, string name) => Regex.Match(json, $"\"{name}\":\"([^\"]*)\"").Groups[1].Value;
+
+    private static HttpResponseMessage Receipt(string id) => Json($"{{\"ok\":true,\"reportId\":\"{id}\"}}", HttpStatusCode.Created);
 
     private static HttpResponseMessage Problem(string code, HttpStatusCode status) => Json($"{{\"ok\":false,\"error\":\"{code}\"}}", status);
 

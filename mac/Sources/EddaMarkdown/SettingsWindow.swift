@@ -1,7 +1,7 @@
 import AppKit
 
 /// Edits the settings. Every change applies at once.
-final class SettingsWindow: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
+final class SettingsWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private static let rowType = NSPasteboard.PasteboardType("com.firefungames.eddamarkdown.folder")
     private let settings: SettingsStore
     private let updates: Updates
@@ -22,6 +22,7 @@ final class SettingsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         super.init(window: window)
         window.title = "Settings"
         window.isReleasedWhenClosed = false
+        window.delegate = self
         window.contentView = makeContent()
         window.center()
     }
@@ -83,6 +84,9 @@ final class SettingsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         stack.setCustomSpacing(20, after: options)
         return stack
     }
+
+    /// Sparkle's window and the main window change settings, too.
+    func windowDidBecomeKey(_ notification: Notification) { refresh() }
 
     func refresh() {
         table.reloadData()

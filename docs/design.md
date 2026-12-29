@@ -60,11 +60,12 @@ The document is always the real Markdown source. Styling never changes the text,
 
 ## Updates
 
-- Both apps look for a new version once a day, and on Windows also at startup. They download it, and install it after the user closes the app. They never restart by themselves. **Check for Updates** in Settings does the same at any time.
-- One Ed25519 key signs the updates for both, and `mac/Info.plist` has its public half. An update with a wrong signature is not installed, and the app says so. A missing connection is only mentioned in Settings on Windows, and after a check that the user asked for on macOS.
+- Both apps look for a new version once a day, and on Windows also at startup. They download it, and install it after the user closes the app. They never restart by themselves. The setting only turns off looking: a version that is already downloaded is still installed.
+- **Check for Updates** looks at any time. On Windows it ends the same way. On macOS, Sparkle shows what it found and also offers to install it and restart at once, which asks about unsaved text first.
+- One Ed25519 key signs the updates for both, and `mac/Info.plist` has its public half. An update with a wrong signature is not installed. On macOS, Sparkle also accepts a new key if the same Apple developer signed the update. Problems are shown in the window, and an update that could not be installed after the app ended is reported at the next start. Only a missing connection is not: Settings mentions it on Windows, and a check that the user asked for on macOS.
 - macOS uses [Sparkle](https://sparkle-project.org) without its services for sandboxed apps.
-- Windows has its own small updater, because the usual ones are several times the size of the app. It reads `windows.json`, which has the version and the SHA-256 of the installer, and checks its signature. When the app ends, it starts the installer with `/S`, but not while Windows shuts down. The installer waits until nothing uses the app, for 20 seconds at most, and then swaps the folder as a whole. If that fails, the old version stays, and the next start tries again.
-- A copy on Windows that did not come from the installer does not update itself.
+- Windows has its own small updater, because the usual ones are several times the size of the app. It reads `windows.json`, which has the version and the SHA-256 of the installer, and checks its signature. When the app ends, it starts the installer with `/S`, but not while Windows shuts down. The installer waits until nothing uses the app, for 20 seconds at most, and then swaps the folder as a whole. If that fails, the old version stays, and the app tries again. If the computer stops in the middle of the swap, Windows finishes it at the next sign-in. Only one setup or uninstaller runs at a time, and an update never replaces a newer version. The folder belongs to the installer, so anything else in it is removed with the old version.
+- A copy on Windows in any other folder does not update itself.
 
 ## Reports
 

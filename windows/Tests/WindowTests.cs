@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -343,7 +342,7 @@ public class WindowTests
                 settings.Show();
                 Save(settings, $"settings-{ending}");
                 settings.Close();
-                var report = new ReportWindow(window, new IssueReporter(new HttpClientHandler()));
+                var report = new ReportWindow(window, IssueReporter.Shared);
                 report.Show();
                 report.ReportBox.Text = "The table in “Cat weights” is cut off.\nIt was fine before I made the window smaller.";
                 Save(report, $"report-{ending}");

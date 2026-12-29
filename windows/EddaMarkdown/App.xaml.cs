@@ -37,6 +37,10 @@ internal sealed partial class App : Application
         window = new MainWindow(settings, updates);
         window.Show();
         window.OpenPaths(paths);
+        if (Updates.IsInstalled)
+        {
+            updates.FinishLast();
+        }
         daily.Tick += (_, _) => LookForUpdate();
         daily.Start();
         LookForUpdate();
@@ -63,7 +67,7 @@ internal sealed partial class App : Application
         base.OnExit(e);
         if (isSessionEnding)
         {
-            // Windows could stop the installer halfway. The next start looks again.
+            // Windows could stop the installer halfway. The next start says so, and the next end installs.
             return;
         }
         try

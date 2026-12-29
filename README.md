@@ -10,14 +10,14 @@ Open your folders, click a note, type. Formatting shows as you write, and the Ma
 - **Your folders, ready at startup.** Choose one or more folders in Settings. They stay ordinary folders with ordinary files.
 - **Dark mode**, light mode, or whatever the system uses.
 - **Careful with your files.** Only what you type changes: no reformatting, no added metadata. If another program changes a note while you edit it, you decide which version to keep.
-- **Private.** No account and no telemetry. The app goes online only to look for a new version once a day, which you can turn off, and to send a report that you wrote.
+- **Private.** No account and no telemetry. The app goes online only to look for a new version, which you can turn off, and to send a report that you wrote.
 
 ## Install
 
 Get the newest version from [Releases](https://github.com/oana-ffg/eddamarkdown/releases/latest).
 
 - **macOS 14 or newer:** unzip `EddaMarkdown-mac.zip` and move the app to Applications.
-- **Windows 10 or 11:** run the `setup.exe`. It installs for your account only and needs no administrator. It is not signed with a Windows certificate, so SmartScreen may warn about it. Choose **More info**, then **Run anyway**.
+- **Windows 10 or 11:** run `EddaMarkdown-…-setup.exe`. It installs for your account only and needs no administrator. It is not signed with a Windows certificate, so SmartScreen may warn about it. Choose **More info**, then **Run anyway**.
 
 New versions download by themselves and are installed when you close the app. Settings has a switch for that.
 

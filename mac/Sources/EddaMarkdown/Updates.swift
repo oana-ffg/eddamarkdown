@@ -2,6 +2,8 @@ import Sparkle
 
 /// Finds new versions with Sparkle, which checks their signature and installs them when the app quits.
 final class Updates: NSObject, SPUUpdaterDelegate {
+    /// The version that Sparkle said it would install.
+    private static let expected = "ExpectedVersion"
     private let settings: SettingsStore
     private let onFailure: (String) -> Void
     private lazy var controller = SPUStandardUpdaterController(
@@ -24,6 +26,7 @@ final class Updates: NSObject, SPUUpdaterDelegate {
 
     func start() {
         apply()
+        reportLast()
         // Sparkle's own window has a checkbox for this, too.
         observation = controller.updater.observe(\.automaticallyDownloadsUpdates, options: .new) { [weak self] _, change in
             guard let value = change.newValue else { return }
@@ -36,8 +39,14 @@ final class Updates: NSObject, SPUUpdaterDelegate {
         }
     }
 
-    /// Sparkle shows the result.
-    func check() { controller.checkForUpdates(nil) }
+    /// Sparkle shows the result, and offers to install a new version at once.
+    func check() {
+        if controller.updater.canCheckForUpdates {
+            controller.checkForUpdates(nil)
+        } else {
+            onFailure("Updates are busy or not available right now. Try again in a moment.")
+        }
+    }
 
     private func apply() {
         let updater = controller.updater
@@ -47,14 +56,37 @@ final class Updates: NSObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor check: SPUUpdateCheck, error: Error?) {
         // Sparkle explains problems itself after a check that the user asked for.
-        if check == .updatesInBackground, let error, Self.isFailure(error as NSError) {
-            onFailure("The update failed. \(error.localizedDescription)")
+        if check == .updatesInBackground, let error = error as NSError?, Self.isFailure(error) {
+            onFailure("The update failed. \(Self.cause(of: error).localizedDescription)")
+        }
+    }
+
+    func updater(
+        _ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+        immediateInstallationBlock install: @escaping () -> Void
+    ) -> Bool {
+        UserDefaults.standard.set(item.versionString, forKey: Self.expected)
+        return false
+    }
+
+    /// Sparkle installs after the app has ended, so only the next start can tell whether that worked.
+    private func reportLast() {
+        guard let version = UserDefaults.standard.string(forKey: Self.expected) else { return }
+        UserDefaults.standard.removeObject(forKey: Self.expected)
+        if version.compare(IssueReporter.version, options: .numeric) == .orderedDescending {
+            onFailure("Version \(version) could not be installed. EddaMarkdown tries again.")
         }
     }
 
     /// Having no update or no connection happens all the time.
     static func isFailure(_ error: NSError) -> Bool {
-        let normal: [SUError] = [.noUpdateError, .installationCanceledError, .downloadError]
-        return error.domain != SUSparkleErrorDomain || !normal.contains { Int($0.rawValue) == error.code }
+        let normal: [SUError] = [.noUpdateError, .installationCanceledError]
+        if error.domain == SUSparkleErrorDomain, normal.contains(where: { Int($0.rawValue) == error.code }) { return false }
+        return cause(of: error).domain != NSURLErrorDomain
+    }
+
+    /// Sparkle's own messages do not say more than that something went wrong.
+    private static func cause(of error: NSError) -> NSError {
+        error.underlyingErrors.first.map { cause(of: $0 as NSError) } ?? error
     }
 }
