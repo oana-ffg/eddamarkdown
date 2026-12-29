@@ -100,21 +100,21 @@ internal sealed class OpenDocument
     private bool IsEdited => !ReferenceEquals(Text.Version, savedVersion);
 
     /// <summary>Saves unsaved edits, unless the user has to decide something first.</summary>
-    public void Save()
+    public void Save() => Do(() =>
     {
         if (!CanSave)
         {
             // The file may be gone or back since the last look.
-            CheckDisk();
+            TryReading(() => Compare(isAnswer: false));
         }
         if (CanSave)
         {
             TrySaving(() => Write(known));
         }
-    }
+    });
 
     /// <summary>Looks whether another program changed the file, and loads the new version if that is safe.</summary>
-    public void CheckDisk() => TryReading(() => Compare(isAnswer: false));
+    public void CheckDisk() => Do(() => TryReading(() => Compare(isAnswer: false)));
 
     /// <summary>
     /// Replaces the version that the user was told about, or creates the file again if it is gone. If yet
@@ -125,11 +125,11 @@ internal sealed class OpenDocument
         // Also without edits, this text is what the user wants now.
         savedVersion = null;
         ulong? replaced = Question == Decision.Missing ? null : otherStamp;
-        TrySaving(() => Write(replaced));
+        Do(() => TrySaving(() => Write(replaced)));
     }
 
     /// <summary>Replaces this text with the version that the user was told about, unless there is another one by now.</summary>
-    public void LoadTheirs() => TryReading(() =>
+    public void LoadTheirs() => Do(() => TryReading(() =>
     {
         var file = EddaCore.Read(Location);
         if (file.Stamp == otherStamp)
@@ -140,19 +140,19 @@ internal sealed class OpenDocument
         {
             AskAbout(file.Stamp, isAnswer: true);
         }
-    });
+    }));
 
     /// <summary>Saves this text as a new file in a folder, and continues in that file.</summary>
     public void SaveCopy(string folder)
     {
         // Also without edits, this text is what the user wants to keep, even if copying fails.
         savedVersion = null;
-        TrySaving(() =>
+        Do(() => TrySaving(() =>
         {
             var copy = FreePath(Path.Combine(folder, Name), " (my version)");
             WriteTo(copy, expected: null);
             Location = copy;
-        });
+        }));
     }
 
     /// <summary>Follows the text to another file.</summary>
@@ -174,6 +174,19 @@ internal sealed class OpenDocument
         return candidate;
     }
 
+    /// <summary>Tells about the result of a whole operation, but not about what it goes through.</summary>
+    private void Do(Action action)
+    {
+        try
+        {
+            action();
+        }
+        finally
+        {
+            StateChanged?.Invoke();
+        }
+    }
+
     private void TryReading(Action action)
     {
         try
@@ -183,10 +196,6 @@ internal sealed class OpenDocument
         catch (EddaFileException error)
         {
             ReadFailure = error.Message;
-        }
-        finally
-        {
-            StateChanged?.Invoke();
         }
     }
 
@@ -199,10 +208,6 @@ internal sealed class OpenDocument
         catch (EddaFileException error)
         {
             SaveFailure = error.Message;
-        }
-        finally
-        {
-            StateChanged?.Invoke();
         }
     }
 
@@ -254,7 +259,12 @@ internal sealed class OpenDocument
             return;
         }
         ReadFailure = null;
-        if (!IsEdited || file.Text == Text.Text)
+        if (!IsEdited && file.Stamp == known)
+        {
+            // Nothing to load. The text could even differ, because a U+FEFF at its start reads as a byte order mark.
+            Settle(null);
+        }
+        else if (!IsEdited || file.Text == Text.Text)
         {
             Load(file);
         }

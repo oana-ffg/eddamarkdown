@@ -312,6 +312,21 @@ final class FileTests: XCTestCase {
         XCTAssertTrue(note.editor.undoManager?.canRedo ?? false)
     }
 
+    func testTextThatNowStartsLikeAByteOrderMarkCanBeUndone() throws {
+        let (note, url) = try opened("A\u{FEFF}B")
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = note.editor
+        note.editor.setSelectedRange(NSRange(location: 0, length: 1))
+        type("", into: note)
+        XCTAssertTrue(note.save())
+        XCTAssertEqual(try text(url), "\u{FEFF}B")
+        note.checkDisk()
+        note.editor.undoManager?.undo()
+        XCTAssertTrue(note.save())
+        XCTAssertEqual(try text(url), "A\u{FEFF}B")
+    }
+
     func testTextThatOnlyLooksTheSameIsAChange() throws {
         let (note, url) = try opened("caf\u{E9}")
         _ = try file("note.md", "cafe\u{301}")

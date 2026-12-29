@@ -137,7 +137,10 @@ final class NoteController {
         do {
             let disk = try FileContent(reading: url)
             status.readFailure = nil
-            if !status.isEdited || (disk.text as NSString).isEqual(editor.text) {
+            if !status.isEdited, disk.stamp == known {
+                // Nothing to load. The text could even differ, because a U+FEFF at its start reads as a byte order mark.
+                status = Status()
+            } else if !status.isEdited || (disk.text as NSString).isEqual(editor.text) {
                 take(disk)
             } else if case .conflict = status.question, !isAnswer {
                 // Stays about the version the user is being asked about, whatever is on disk now.

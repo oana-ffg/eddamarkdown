@@ -530,6 +530,21 @@ public class FileTests
     }
 
     [TestMethod]
+    public void TextThatNowStartsLikeAByteOrderMarkCanBeUndone()
+    {
+        using var folder = new TemporaryFolder();
+        var path = folder.Write("note.md", "A\uFEFFB");
+        var document = new OpenDocument(path);
+        document.Text.Remove(0, 1);
+        document.Save();
+        AssertBytes("\uFEFFB", path);
+        document.CheckDisk();
+        document.Text.UndoStack.Undo();
+        document.Save();
+        AssertBytes("A\uFEFFB", path);
+    }
+
+    [TestMethod]
     public void AFailedReadIsNotAReasonToSave()
     {
         using var folder = new TemporaryFolder();

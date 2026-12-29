@@ -89,10 +89,10 @@ pub fn write(path: &Path, text: &str, bom: bool, expected: Option<u64>) -> Resul
         Some(_) => fs::canonicalize(path)?,
         None => path.to_owned(),
     };
-    let guard = match expected {
-        Some(_) => Some(platform::hold(&path)?),
-        None => None,
-    };
+    if expected.is_some() {
+        // Find out about missing permission before anything happens on the disk.
+        fs::OpenOptions::new().write(true).open(&path)?;
+    }
     // Everything temporary happens in a new folder of our own, on the same disk.
     let work = tempfile::Builder::new()
         .prefix(".edda-")
@@ -101,7 +101,6 @@ pub fn write(path: &Path, text: &str, bom: bool, expected: Option<u64>) -> Resul
         Some(expected) => overwrite(work.path(), &path, &bytes, expected),
         None => create(work.path(), &path, &bytes),
     };
-    drop(guard);
     let folder = work.path().display().to_string();
     let outcome = match saved {
         Err(Failure::Rescue(problem)) => {
@@ -163,20 +162,24 @@ fn overwrite(work: &Path, path: &Path, bytes: &[u8], expected: u64) -> Result<()
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    if !holds(path, expected) {
-        // Reading again tells a missing file from a changed one.
-        fs::read(path)?;
+    if stamp(&platform::read_finished(path)?) != expected {
         return Err(FileError::Changed.into());
     }
-    match platform::exchange(&new, path, &work.join("old"))? {
-        // Another program saved after the last look.
-        Some(old) if !holds(&old, expected) => put_back(work, &old, path, stamp(bytes)),
+    swap(work, &new, path, stamp(bytes), expected)
+}
+
+/// Replaces the file by `new`, which has the stamp `ours`, unless that would lose anything.
+fn swap(work: &Path, new: &Path, path: &Path, ours: u64, expected: u64) -> Result<(), Failure> {
+    match platform::exchange(new, path, &work.join("old"))? {
+        // Another program saved after the last look, or is about to.
+        Some(old) if !holds(&old, expected) => put_back(work, &old, path, ours),
         _ => Ok(()),
     }
 }
 
+/// Whether a file that was just replaced has this stamp, and will keep it.
 fn holds(path: &Path, expected: u64) -> bool {
-    fs::read(path).is_ok_and(|bytes| stamp(&bytes) == expected)
+    platform::read_finished(path).is_ok_and(|bytes| stamp(&bytes) == expected)
 }
 
 /// Undoes an exchange: `theirs` replaces our version at `path`, which has the stamp `ours`.
@@ -202,10 +205,9 @@ mod platform {
         path::{Path, PathBuf},
     };
 
-    /// Finds out about missing permission before anything happens on the disk. Other programs can
-    /// still write to the file, because nothing here can keep them from it.
-    pub fn hold(path: &Path) -> io::Result<fs::File> {
-        fs::OpenOptions::new().write(true).open(path)
+    /// Reads a file. Nothing here can tell whether another program still has it open for writing.
+    pub fn read_finished(path: &Path) -> io::Result<Vec<u8>> {
+        fs::read(path)
     }
 
     /// Not every file system can do this, for example those of many USB sticks.
@@ -244,7 +246,8 @@ mod platform {
 mod platform {
     use super::Failure;
     use std::{
-        fs, io,
+        fs,
+        io::{self, Read},
         os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
         path::{Path, PathBuf},
         ptr,
@@ -256,15 +259,16 @@ mod platform {
         },
     };
 
-    /// Finds out about missing permission before anything happens on the disk. While the result is
-    /// open, no program can write to the file, and this fails if one still might. It would go on
-    /// writing to the replaced version.
-    pub fn hold(path: &Path) -> io::Result<fs::File> {
-        fs::OpenOptions::new().write(true).open(path)?;
+    /// Reads a file. Fails if another program has it open for writing, because that program would
+    /// go on writing to the same file after it was replaced.
+    pub fn read_finished(path: &Path) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
         fs::OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
-            .open(path)
+            .open(path)?
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
 
     fn wide(path: &Path) -> Vec<u16> {
@@ -452,6 +456,25 @@ mod tests {
         let theirs = read(&path).unwrap().stamp;
         write(&path, "mine", false, Some(theirs)).unwrap();
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// Between the last look and the exchange, a file with the same text took the place of ours,
+    /// and the program that made it is not done with it. Windows does not move such a file back.
+    #[cfg(windows)]
+    #[test]
+    fn keeps_a_file_that_is_still_being_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir_in(dir.path()).unwrap();
+        let (path, new) = (dir.path().join("note.md"), work.path().join("new"));
+        fs::write(&new, "mine").unwrap();
+        let mut writer = fs::File::create_new(&path).unwrap();
+        writer.write_all(b"one").unwrap();
+        let result = swap(work.path(), &new, &path, stamp(b"mine"), stamp(b"one"));
+        assert!(matches!(result, Err(Failure::Rescue(_))));
+        writer.write_all(b" and theirs").unwrap();
+        drop(writer);
+        let kept = fs::read_to_string(work.path().join("old")).unwrap();
+        assert_eq!(kept, "one and theirs");
     }
 
     #[cfg(unix)]

@@ -43,12 +43,13 @@ internal static class SingleInstance
 
     private static void Send(string name, IReadOnlyList<string> paths)
     {
+        // A name that cannot be sent has to fail here. Half a message would look like another name.
+        var message = EddaCore.StrictUtf8.GetBytes(string.Join("\n", paths));
         // Windows lets only the program that the user just started bring a window to the front.
         AllowSetForegroundWindow(AnyProcess);
         using var client = new NamedPipeClientStream(".", name, PipeDirection.Out);
         client.Connect((int)Patience.TotalMilliseconds);
-        using var writer = new StreamWriter(client, EddaCore.StrictUtf8);
-        writer.Write(string.Join("\n", paths));
+        client.Write(message, 0, message.Length);
     }
 
     private static async Task Receive(NamedPipeServerStream server, Action<string[]> received)

@@ -75,6 +75,41 @@ public class WindowTests
     });
 
     [TestMethod]
+    public void ASaveThatFailsWhenTheFileIsBackWaitsForTheUser() => WithWindow((window, folder) =>
+    {
+        window.Editor.Document.Insert(0, "mine ");
+        var (path, aside) = (Path.Combine(folder.Location, "note.md"), Path.Combine(folder.Location, "aside"));
+        File.Move(path, aside);
+        UserInterface.WaitFor(() => window.DocumentNotice.IsVisible);
+        File.Move(aside, path);
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.IsFalse(window.CanEndSession());
+        }
+        var patience = Stopwatch.StartNew();
+        UserInterface.WaitFor(() => patience.ElapsedMilliseconds > 2000);
+        Assert.AreEqual("original", File.ReadAllText(path));
+        window.Editor.Document.Insert(0, "all ");
+        UserInterface.WaitFor(() => window.Title == "note.md");
+        Assert.AreEqual("all mine original", File.ReadAllText(path));
+    });
+
+    [TestMethod]
+    public void ANameThatCannotBeSentDoesNotOpenAnother() => UserInterface.Run(() =>
+    {
+        var settings = Guid.NewGuid().ToString();
+        var opened = new List<string>();
+        Assert.IsTrue(SingleInstance.Start(settings, [], Dispatcher.CurrentDispatcher, opened.AddRange));
+        // Writers send text in blocks, so the end of a block could look like the end of the message.
+        var others = Enumerable.Repeat("a", 2048);
+        Assert.Throws<ArgumentException>(
+            () => SingleInstance.Start(settings, [.. others, "note.md\uD800"], Dispatcher.CurrentDispatcher, opened.AddRange));
+        Assert.IsFalse(SingleInstance.Start(settings, ["ö.md", "b.md"], Dispatcher.CurrentDispatcher, opened.AddRange));
+        UserInterface.WaitFor(() => opened.Count > 0);
+        CollectionAssert.AreEqual(new[] { "ö.md", "b.md" }, opened);
+    });
+
+    [TestMethod]
     public void AnErrorWhileClosingKeepsTheWindow() => WithWindow((window, folder) =>
     {
         window.Editor.Document.Insert(0, "mine ");
