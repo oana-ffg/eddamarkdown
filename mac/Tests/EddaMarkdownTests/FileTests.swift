@@ -133,7 +133,7 @@ final class FileTests: XCTestCase {
         note.checkDisk()
         _ = try file("note.md", "third")
         note.keepMine()
-        XCTAssertTrue(isConflict(note))
+        guard case .conflict(_, isRenewed: true) = note.status.problem else { return XCTFail("\(note.status)") }
         XCTAssertEqual(try text(url), "third")
         note.keepMine()
         XCTAssertEqual(try text(url), "mine one")
@@ -145,6 +145,74 @@ final class FileTests: XCTestCase {
         note.keepMine()
         XCTAssertTrue(isConflict(note))
         XCTAssertEqual(try text(url), "created again")
+    }
+
+    func testAShownConflictStaysAboutItsVersion() throws {
+        let (note, url) = try opened("one")
+        type("mine ", into: note)
+        _ = try file("note.md", "second")
+        note.checkDisk()
+        for decide in [note.keepMine, note.loadTheirs] {
+            _ = try file("note.md", "another \(UUID())")
+            let newest = try text(url)
+            note.checkDisk()
+            decide()
+            guard case .conflict(_, isRenewed: true) = note.status.problem else { return XCTFail("\(note.status)") }
+            XCTAssertEqual(try text(url), newest)
+            XCTAssertEqual(note.editor.string, "mine one")
+        }
+        note.loadTheirs()
+        XCTAssertEqual(note.editor.string, try text(url))
+        XCTAssertEqual(note.status, saved)
+    }
+
+    func testTheLastCopyOfADeletedNoteIsNotDropped() throws {
+        let (note, url) = try opened("one")
+        try FileManager.default.removeItem(at: url)
+        note.checkDisk()
+        XCTAssertEqual(note.status.problem, .missing)
+        chmod(folder.path, 0o500)
+        XCTAssertFalse(note.saveCopy())
+        XCTAssertFalse(note.save(), "the text exists nowhere else")
+        chmod(folder.path, 0o700)
+
+        note.checkDisk()
+        _ = try file("note.md", "created again")
+        note.keepMine()
+        XCTAssertTrue(isConflict(note))
+        XCTAssertEqual(note.editor.string, "one")
+        XCTAssertEqual(try text(url), "created again")
+    }
+
+    func testAFolderThatCannotBeReadIsNotMissing() throws {
+        let (note, _) = try opened("one")
+        chmod(folder.path, 0)
+        defer { chmod(folder.path, 0o700) }
+        note.checkDisk()
+        guard case .failed = note.status.problem else { return XCTFail("\(note.status)") }
+    }
+
+    func testOtherChangesOnDiskDoNotPutOffSaving() throws {
+        let (note, url) = try opened("one")
+        type("x", into: note)
+        for _ in 0..<5 {
+            RunLoop.main.run(until: .now + 0.3)
+            note.checkDisk()
+        }
+        XCTAssertEqual(try text(url), "xone")
+    }
+
+    func testLookingAtTheDiskKeepsUndo() throws {
+        let (note, _) = try opened("one")
+        // The window owns the undo manager.
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = note.editor
+        type("x", into: note)
+        note.editor.undoManager?.undo()
+        note.checkDisk()
+        XCTAssertEqual(note.status, saved)
+        XCTAssertTrue(note.editor.undoManager?.canRedo ?? false)
     }
 
     func testTextThatOnlyLooksTheSameIsAChange() throws {
@@ -277,6 +345,14 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(drawn(), [])
         pictures.projects = [project]
         XCTAssertEqual(drawn(), [0])
+
+        // What was allowed once is checked again before it is drawn.
+        let picture = try XCTUnwrap(pictures.on(line: 0))
+        XCTAssertTrue(pictures.canDraw(picture))
+        let inside = project.appending(path: "inside.png")
+        try FileManager.default.removeItem(at: inside)
+        try FileManager.default.createSymbolicLink(at: inside, withDestinationURL: folder.appending(path: "outside.png"))
+        XCTAssertFalse(pictures.canDraw(picture))
     }
 
     func testQuickOpenPrefersFileNames() {

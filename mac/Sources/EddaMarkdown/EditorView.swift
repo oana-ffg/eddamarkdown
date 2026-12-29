@@ -21,6 +21,16 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
         }
     }
 
+    /// Pictures may come from these folders and from the document's own.
+    var projects: [URL] = [] {
+        didSet {
+            guard projects != oldValue else { return }
+            pictures.projects = projects
+            pictures.forget()
+            restyle()
+        }
+    }
+
     static func make() -> EditorView {
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
@@ -337,11 +347,13 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
     }
 
     override func insertTab(_ sender: Any?) {
+        guard selectedRanges.count == 1 else { return NSSound.beep() }
         guard let edit = Edits.indent(in: source, selectedRange(), outward: false) else { return super.insertTab(sender) }
         perform(edit)
     }
 
     override func insertBacktab(_ sender: Any?) {
+        guard selectedRanges.count == 1 else { return NSSound.beep() }
         if let edit = Edits.indent(in: source, selectedRange(), outward: true) { perform(edit) }
     }
 

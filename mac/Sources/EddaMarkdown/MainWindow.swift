@@ -105,7 +105,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     private func applySettings() {
         NSApp.appearance = settings.values.theme.appearance
         editor.theme = Theme(size: settings.values.fontSize)
-        editor.pictures.projects = folders
+        editor.projects = folders
         sidebar.show(folders)
     }
 
@@ -175,8 +175,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         discard.hasDestructiveAction = true
         let choice = alert.runModal().rawValue
         if choice == copy?.tag {
-            note.saveCopy()
-            return !note.hasUnsavedText
+            return note.saveCopy()
         }
         return choice == discard.tag
     }
@@ -222,6 +221,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     private var problem: String? {
         switch note.status.problem {
         case nil: nil
+        case .conflict(_, isRenewed: true): "Another program changed this file again in the meantime, so nothing happened yet. Your version is not saved."
         case .conflict: "Another program changed this file while you were editing it. Your version is not saved."
         case .missing: "This file was moved or deleted by another program. The text here is the last version."
         case .failed(let message): "This file could not be \(note.status.isEdited ? "saved" : "read"). \(message)"
@@ -250,11 +250,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         switch note.status.problem {
         case .conflict:
             noteBanner.show(problem, [
-                .init(title: "Keep Mine") { [note] in
-                    note.keepMine()
-                    // The file changed once more since the question was asked.
-                    if note.status.problem != nil { NSSound.beep() }
-                },
+                .init(title: "Keep Mine") { [note] in note.keepMine() },
                 .init(title: "Load Theirs") { [note] in note.loadTheirs() },
                 copy,
             ])

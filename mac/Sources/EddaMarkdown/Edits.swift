@@ -1,7 +1,7 @@
 import Foundation
 
 /// A replacement in the source, and where the selection goes.
-struct Edit: Equatable {
+struct Edit {
     var range: NSRange
     var text: String
     var selection: NSRange

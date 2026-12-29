@@ -226,6 +226,15 @@ final class EditorTests: XCTestCase {
         }
     }
 
+    func testReferenceLinksInTablesFollowTheirDefinition() throws {
+        let editor = editor("")
+        for address in ["https://one.dev", "https://two.dev"] {
+            editor.load("text\n\n|[label][ref]|\n|-|\n\n[ref]: \(address)\n", folder: nil)
+            let row = try fragments(editor)[2]
+            XCTAssertEqual(editor.link(at: NSPoint(x: row.minX + 25, y: row.midY)), .web(URL(string: address)!))
+        }
+    }
+
     func testTablesThatDoNotMatchTheirSourceStaySource() throws {
         for text in ["|a|b|\n|-|-|\n|x\u{2028}y|z|\n\nend", "|a|\u{85}b|\n|-|-|\n|x|z|\n\nend", "- |a|b|\n  |-|-|\n  |x|z|\n\nend"] {
             let editor = editor(text)

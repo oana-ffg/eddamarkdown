@@ -26,6 +26,8 @@ struct Table {
     var columns: Int
     /// Positions of its cell spans in the analysis, row by row.
     var cells: [Int] = []
+    /// Positions of its link and image spans in the analysis.
+    var links: [Int] = []
     /// How many quotes it is in.
     var depth: Int
 
@@ -145,6 +147,8 @@ final class LiveModel {
                 table = Table(span, in: text)
             case EDDA_TABLE_CELL:
                 table?.cells.append(position)
+            case EDDA_LINK, EDDA_IMAGE:
+                if let end = table.map({ NSMaxRange($0.range) }), Int(span.end) <= end { table?.links.append(position) }
             default:
                 break
             }

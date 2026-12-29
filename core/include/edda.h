@@ -30,6 +30,7 @@ enum {
     EDDA_CHANGED = 1,   // The file is not the expected one, or exists already. Nothing was written.
     EDDA_NOT_TEXT = 2,  // Not UTF-8, so editing could damage it.
     EDDA_FAILED = 3,
+    EDDA_MISSING = 4,   // The file or its folder does not exist.
 };
 
 typedef struct { uint32_t start, end, kind, a, b, align; } EddaSpan;

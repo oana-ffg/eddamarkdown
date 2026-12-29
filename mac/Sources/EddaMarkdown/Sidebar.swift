@@ -77,7 +77,9 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
             try node.load()
         } catch {
             // If the folder is gone, its parent's change removes it, and a project folder shows as unavailable.
-            if node.isAvailable { onFailure("“\(node.name)” could not be read. \(error.localizedDescription)") }
+            if (error as? CocoaError)?.code != .fileReadNoSuchFile {
+                onFailure("“\(node.name)” could not be read. \(error.localizedDescription)")
+            }
             node.unload()
             outline.collapseItem(node)
         }

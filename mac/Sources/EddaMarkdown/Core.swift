@@ -35,11 +35,13 @@ extension EddaSpan {
 enum FileFailure: LocalizedError {
     /// The file is not the expected version, or exists already. Nothing was written.
     case changed(String)
+    /// The file or its folder does not exist.
+    case missing(String)
     case other(String)
 
     var errorDescription: String? {
         switch self {
-        case .changed(let message), .other(let message): message
+        case .changed(let message), .missing(let message), .other(let message): message
         }
     }
 }
@@ -79,6 +81,7 @@ struct FileContent {
         switch Int(status) {
         case EDDA_OK: return
         case EDDA_CHANGED: throw FileFailure.changed(take(message))
+        case EDDA_MISSING: throw FileFailure.missing(take(message))
         default: throw FileFailure.other(take(message))
         }
     }
