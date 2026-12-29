@@ -69,11 +69,11 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
 
         let split = NSSplitViewController()
         let side = NSSplitViewItem(sidebarWithViewController: sidebar)
-        side.minimumThickness = 160
+        side.minimumThickness = 180
+        side.preferredThicknessFraction = 0.24
         side.maximumThickness = 480
         split.addSplitViewItem(side)
         split.addSplitViewItem(NSSplitViewItem(viewController: content))
-        split.splitView.setPosition(240, ofDividerAt: 0)
         split.splitView.autosaveName = "main"
         return split
     }

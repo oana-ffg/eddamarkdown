@@ -8,6 +8,8 @@ EddaMarkdown is a small Markdown editor for macOS and Windows. Low disk use and 
 - The sidebar shows each project folder as a top-level row, with subfolders first and then files, sorted the way the system's file manager sorts them. A folder's contents are read when it is expanded and dropped when it is collapsed.
 - It lists Markdown files (`md`, `markdown`, `mdown`, `mkd`) and `txt` files. It skips hidden entries and does not follow links to folders.
 - The sidebar follows changes other programs make on disk, for expanded folders only.
+- The sidebar's context menu creates a note in a folder (`Untitled.md`, then `Untitled 2.md`), renames, reveals in the file manager, deletes, and removes a project folder from the list without touching its files. ⌘N / Ctrl+N creates a note in the selected folder.
+- With no folder or document open, the window offers to add a folder.
 - A quick-open box (⌘P / Ctrl+P) finds files by name across all project folders. It scans in the background when opened and frees the list when closed.
 - The window title is the file name. An unsaved document is marked the way the platform does it.
 
@@ -37,6 +39,7 @@ The document is always the real Markdown source. Styling never changes the text,
 - A table is drawn as a grid in place of its source while no caret or selection touches it. Clicking a cell puts the caret in that cell's source and shows the source. Cells wrap, honour alignment, and style their inline content. The grid never makes the document scroll sideways.
 - An image on a local path is drawn below its source line, scaled down to fit. Remote images are not loaded.
 - ⌘-click or Ctrl+click opens a link. `http`, `https` and `mailto` links open in the default app. A relative link to a Markdown or text file opens in the editor. Any other local file is revealed in the file manager and never launched.
+- Tab and Shift+Tab move list items one level in or out, by the width of the item's marker and its space.
 - ⌘B, ⌘I and ⌘K (Ctrl on Windows) wrap the selection in `**`, `*` and a link. Return continues a list or quote, and ends it on an empty item. Find is the platform's own.
 
 ## Files
@@ -44,6 +47,7 @@ The document is always the real Markdown source. Styling never changes the text,
 - The app saves by itself one second after the last edit, when the document changes, when the app loses focus and when it closes. ⌘S / Ctrl+S saves at once.
 - Only the text the user typed changes. Line endings, a byte order mark, trailing spaces and the final line break stay as they were. New lines use the document's existing line ending.
 - `edda_write` refuses to replace a file that another program changed. If there are no unsaved edits, the app loads the new version and keeps the caret and scroll position. If there are, it stops saving that document and asks: keep mine, load theirs, or save mine as a copy next to it.
+- A file that another program deleted is not created again without asking. The window offers to save it again.
 - A save that fails stays visible in the window until it succeeds, and the text stays in the editor. The app does not switch documents or quit over unsaved text without asking.
 - A file that is not UTF-8 text is not opened, and the app says why.
 - Deleting moves a file to the Trash or Recycle Bin after a confirmation.
