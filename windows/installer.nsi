@@ -78,7 +78,10 @@ Section
     ClearErrors
     Rename "${FOLDER}.old" "${FOLDER}"
     ${If} ${Errors}
-      !insertmacro FAIL "EddaMarkdown is in ${FOLDER}.old and could not be put back. Restart Windows or run this setup again."
+      ; Also with /S, because the app cannot start and say so itself.
+      MessageBox MB_OK|MB_ICONSTOP "EddaMarkdown is in ${FOLDER}.old and could not be put back. Restart Windows or run this setup again: $EXEPATH"
+      SetErrorLevel 2
+      Quit
     ${EndIf}
     DeleteRegValue HKCU "${RUN_ONCE}" "${APP}"
   ${EndIf}
