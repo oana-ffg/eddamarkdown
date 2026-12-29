@@ -50,6 +50,15 @@ internal sealed class FolderWatcher(Dispatcher dispatcher)
         }
     }
 
+    /// <summary>Forgets all folders. A watcher stays with a folder that was moved, also when there is a new one in its place.</summary>
+    public void Stop()
+    {
+        foreach (var key in watchers.Keys.ToList())
+        {
+            Remove(key);
+        }
+    }
+
     private void Add((string Folder, bool WithSubfolders) key)
     {
         var watcher = new FileSystemWatcher(key.Folder)

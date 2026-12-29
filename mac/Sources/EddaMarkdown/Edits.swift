@@ -10,8 +10,8 @@ struct Edit {
 /// Markdown-aware edits, as plain functions of the text and selection.
 enum Edits {
     private static let item = try! NSRegularExpression(
-        pattern: #"^((?:[ \t]*>[ \t]?)*[ \t]*)([-*+]|(\d{1,9})([.)]))([ \t]+)(\[[ xX]\][ \t]+)?"#)
-    private static let quote = try! NSRegularExpression(pattern: #"^(?:[ \t]*>[ \t]?)+"#)
+        pattern: #"^((?:[ \t]*>)*[ \t]*)([-*+]|(\d{1,9})([.)]))([ \t]+)(\[[ xX]\][ \t]+)?"#)
+    private static let quote = try! NSRegularExpression(pattern: #"^(?:[ \t]*>)+[ \t]?"#)
 
     /// The line break used in the text, or a plain one if it has none.
     static func lineBreak(in text: NSString) -> String {
@@ -88,28 +88,26 @@ enum Edits {
     /// Moves list items one level in or out. `nil` when the selection does not start in a list.
     static func indent(in text: NSString, _ selection: NSRange, outward: Bool) -> Edit? {
         let first = line(at: selection.location, in: text)
-        let start = text.substring(with: first)
-        guard let match = item.firstMatch(in: start, range: NSRange(location: 0, length: first.length)) else { return nil }
+        guard let match = item.firstMatch(in: text.substring(with: first), range: NSRange(location: 0, length: first.length)) else { return nil }
         // Content of a nested item has to line up with its parent's text.
         let step = match.range(at: 2).length + 1
         let whole = text.lineRange(for: selection)
-        let result = NSMutableString(string: text.substring(with: whole))
-        var (firstShift, shift) = (0, 0)
-        // From the back, so earlier positions stay right.
-        for line in result.lines(in: NSRange(location: 0, length: result.length)).reversed() where line.length > 0 {
-            if outward {
-                let spaces = result.substring(with: line).prefix { $0 == " " }.count
-                firstShift = -min(step, spaces)
-                result.deleteCharacters(in: NSRange(location: line.location, length: -firstShift))
-            } else {
-                firstShift = step
-                result.insert(String(repeating: " ", count: step), at: line.location)
+        let result = NSMutableString()
+        var (start, end, done) = (selection.location, NSMaxRange(selection), whole.location)
+        for line in text.lines(in: whole) where line.length > 0 {
+            let spaces = outward ? text.substring(with: line).prefix(step).prefix { $0 == " " }.count : 0
+            result.append(text.substring(with: NSRange(location: done, length: line.location - done)))
+            if !outward { result.append(String(repeating: " ", count: step)) }
+            done = line.location + spaces
+            /// How far a place in or after this line moves.
+            func shift(_ place: Int) -> Int {
+                place < line.location ? 0 : outward ? -min(spaces, place - line.location) : step
             }
-            shift += firstShift
+            start += shift(selection.location)
+            end += shift(NSMaxRange(selection))
         }
-        let location = max(whole.location, selection.location + firstShift)
-        let end = max(location, NSMaxRange(selection) + shift)
-        return Edit(range: whole, text: result as String, selection: NSRange(location: location, length: end - location))
+        result.append(text.substring(with: NSRange(location: done, length: NSMaxRange(whole) - done)))
+        return Edit(range: whole, text: result as String, selection: NSRange(location: start, length: end - start))
     }
 
     /// Text from elsewhere gets the document's line breaks, and loses NUL characters, which no

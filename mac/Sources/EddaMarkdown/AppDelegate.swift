@@ -16,8 +16,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Files open, and folders join the sidebar.
     func application(_ application: NSApplication, open urls: [URL]) {
         main.showWindow(nil)
-        for url in urls {
-            if url.hasDirectoryPath { main.addFolder(url) } else { main.open(url) }
+        // Not while a question is on screen, because that is about the note that is open now.
+        RunLoop.main.perform(inModes: [.default]) { [main] in
+            for url in urls {
+                if url.hasDirectoryPath { main.addFolder(url) } else { main.open(url) }
+            }
         }
     }
 

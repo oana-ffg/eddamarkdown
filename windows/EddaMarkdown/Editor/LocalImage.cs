@@ -82,7 +82,15 @@ internal sealed class ImageStore(TextView textView)
     private readonly Dictionary<string, WeakReference<LocalImage>> images = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The document whose folder relative paths start from.</summary>
-    public string DocumentPath { get; set; } = "";
+    public string DocumentPath
+    {
+        get;
+        set
+        {
+            field = value;
+            images.Clear();
+        }
+    } = "";
 
     /// <summary>Notes may show images from these folders, besides their own.</summary>
     public IReadOnlyList<string> ProjectFolders

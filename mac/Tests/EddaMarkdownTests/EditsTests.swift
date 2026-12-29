@@ -73,7 +73,17 @@ final class EditsTests: XCTestCase {
         XCTAssertEqual(try indent("1. ‸a\n\n2. b‸\nc"), "   1. ‸a\n\n   2. b‸\nc")
         XCTAssertEqual(try indent("  - a‸", outward: true), "- a‸")
         XCTAssertEqual(try indent("- a‸", outward: true), "- a‸")
+        XCTAssertEqual(try indent("‸- a\n ‸  xyz", outward: true), "‸- a\n‸ xyz")
         XCTAssertNil(Edits.indent(in: "plain", NSRange(location: 0, length: 0), outward: false))
+    }
+
+    func testLargeAndDeepTextIsFast() {
+        let start = Date()
+        let quotes = String(repeating: "> ", count: 60)
+        XCTAssertEqual(newLine(quotes + "text‸"), quotes + "text\n" + quotes + "‸")
+        let list = String(repeating: "- nearly thirty characters.\n", count: 10_000) as NSString
+        XCTAssertNotNil(Edits.indent(in: list, NSRange(location: 0, length: list.length), outward: false))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
     }
 
     func testNewTextFitsTheDocument() {

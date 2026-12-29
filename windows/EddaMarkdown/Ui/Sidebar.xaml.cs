@@ -87,14 +87,18 @@ internal sealed partial class Sidebar : UserControl
         Watch();
     }
 
-    /// <summary>Shows project folders that are available again, such as after plugging in a drive.</summary>
-    public void RetryUnavailable()
+    /// <summary>
+    /// Looks at everything again. Folders can be available again, such as after plugging in a drive, or be replaced
+    /// by others with the same name, which nothing reports.
+    /// </summary>
+    public void Refresh()
     {
         foreach (var project in projects.Where(project => project.Problem is not null))
         {
             project.Read();
         }
-        Watch();
+        watcher.Stop();
+        Reload(_ => true);
     }
 
     public void NewNote() => NewNote(SelectedFolder);
@@ -249,6 +253,11 @@ internal sealed partial class Sidebar : UserControl
             if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             {
                 throw new IOException("A name cannot contain any of these characters: \\ / : * ? \" < > |");
+            }
+            if (name.EndsWith(".", StringComparison.Ordinal))
+            {
+                // Windows would leave it out, and the file would have another name than the app thinks.
+                throw new IOException("A name cannot end with a period.");
             }
             var path = Path.Combine(folder, name);
             Shell.Rename(node.Path, path);

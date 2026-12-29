@@ -248,6 +248,68 @@ public class FileTests
         AssertBytes("mine original", path);
     }
 
+    /// <summary>Whatever goes wrong while their version loads, it is not replaced without a new answer.</summary>
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void AnErrorWhileLoadingLeavesTheirVersionAlone(bool isBefore)
+    {
+        using var folder = new TemporaryFolder();
+        var path = folder.Write("note.md", "original");
+        var document = new OpenDocument(path);
+        document.Text.Insert(0, "mine ");
+        folder.Write("note.md", "theirs");
+        document.CheckDisk();
+        EventHandler fail = (_, _) => throw new NotImplementedException();
+        if (isBefore)
+        {
+            document.Text.UpdateStarted += fail;
+        }
+        else
+        {
+            document.Text.UpdateFinished += fail;
+        }
+        // Nothing here cares which error arrives, only that one does.
+        Assert.Throws<Exception>(document.LoadTheirs);
+        document.Text.UpdateStarted -= fail;
+        document.Text.UpdateFinished -= fail;
+
+        Assert.IsFalse(document.CanSave);
+        if (!isBefore)
+        {
+            Assert.IsFalse(document.Text.UndoStack.CanUndo);
+        }
+        document.Save();
+        AssertBytes("theirs", path);
+    }
+
+    [TestMethod]
+    public void AnotherProgramCanFinishWriting()
+    {
+        using var folder = new TemporaryFolder();
+        var path = folder.Write("note.md", "original");
+        var document = new OpenDocument(path);
+        document.Text.Insert(0, "mine ");
+        using (var writer = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+        {
+            document.Save();
+            Assert.IsNotNull(document.SaveFailure);
+            writer.Write([0x41, 0x42, 0x43], 0, 3);
+        }
+        AssertBytes("ABCginal", path);
+        document.Save();
+        Assert.AreEqual(Decision.Conflict, document.Question);
+    }
+
+    [TestMethod]
+    public void ABrokenNameIsNotTakenForAnother()
+    {
+        using var folder = new TemporaryFolder();
+        var broken = folder.Write("t\uD800.md", "one");
+        folder.Write("t\uFFFD.md", "two");
+        Assert.ThrowsExactly<EddaFileException>(() => new OpenDocument(broken));
+    }
+
     [TestMethod]
     public void ANoteDeletedAMomentAgoIsNotLeft()
     {
@@ -543,6 +605,7 @@ public class FileTests
     }
 
     [TestMethod]
+    [DataRow("""{ "folders": ["\\\\bad"] }""")]
     [DataRow("""{ "folders": ["not absolute"] }""")]
     [DataRow("""{ "folders": ["C:\\a|b"] }""")]
     [DataRow("{ broken")]

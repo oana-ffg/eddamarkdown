@@ -57,6 +57,92 @@ public class WindowTests
     });
 
     [TestMethod]
+    public void AFileThatIsNoTextAnyMoreIsNotSavedAgainAndAgain() => WithWindow((window, folder) =>
+    {
+        window.Editor.Document.Insert(0, "x");
+        File.WriteAllBytes(Path.Combine(folder.Location, "note.md"), [0xFF]);
+        UserInterface.WaitFor(() => window.DocumentNotice.IsVisible);
+        // Every attempt makes a folder.
+        var attempts = 0;
+        using var watcher = new FileSystemWatcher(folder.Location, ".edda-*") { EnableRaisingEvents = true };
+        watcher.Created += (_, _) => Interlocked.Increment(ref attempts);
+        var patience = Stopwatch.StartNew();
+        UserInterface.WaitFor(() => patience.ElapsedMilliseconds > 3000);
+        // The edit itself may lead to one.
+        Assert.IsLessThanOrEqualTo(1, attempts);
+        folder.Write("note.md", "original");
+        UserInterface.WaitFor(() => window.Title == "note.md");
+    });
+
+    [TestMethod]
+    public void AnErrorWhileClosingKeepsTheWindow() => WithWindow((window, folder) =>
+    {
+        window.Editor.Document.Insert(0, "mine ");
+        folder.Write("note.md", "theirs");
+        var isFailing = true;
+        window.DocumentNotice.IsVisibleChanged += (_, _) =>
+        {
+            if (isFailing)
+            {
+                throw new NotImplementedException();
+            }
+        };
+        window.Close();
+        isFailing = false;
+        Assert.IsTrue(window.IsVisible);
+        Assert.IsTrue(window.AppNotice.IsVisible);
+        Assert.AreEqual("mine original", window.Editor.Text);
+        folder.Write("note.md", "mine original");
+    });
+
+    /// <summary>A second start of the app can ask for another note at any moment.</summary>
+    [TestMethod]
+    public void AnAnswerIsAboutTheNoteThatWasAskedAbout() => WithWindow((window, folder) =>
+    {
+        var (second, third) = (folder.Write("second.md", "second"), folder.Write("third.md", "third"));
+        window.Editor.Document.Insert(0, "mine ");
+        folder.Write("note.md", "theirs");
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            window.OpenPaths([third]);
+            Assert.AreEqual("mine original", window.Editor.Text);
+            Press(Application.Current.Windows.OfType<Dialog>().Single(), "Save as a Copy");
+        });
+        window.OpenPaths([second]);
+        Assert.AreEqual("mine original", File.ReadAllText(Path.Combine(folder.Location, "note (my version).md")));
+        UserInterface.WaitFor(() => window.Title == "third.md");
+    });
+
+    [TestMethod]
+    public void AProjectFolderCanBeReplaced() => WithWindow((window, folder) =>
+    {
+        var project = Path.Combine(folder.Location, "project");
+        var note = folder.Write(@"project\x.md", "one");
+        window.OpenPaths([project, note]);
+        Directory.Move(project, project + " old");
+        folder.Write(@"project\x.md", "two");
+        window.Sidebar.Refresh();
+        Assert.AreEqual("two", window.Editor.Text);
+        folder.Write(@"project\x.md", "three");
+        UserInterface.WaitFor(() => window.Editor.Text == "three");
+    });
+
+    [TestMethod]
+    public void ANameThatWindowsWouldChangeIsRefused() => WithWindow((window, folder) =>
+    {
+        Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            Answer("OK");
+            var dialog = Application.Current.Windows.OfType<Dialog>().Single();
+            dialog.NameBox.Text = "new.md.";
+            Press(dialog, "Rename");
+        });
+        window.Sidebar.Rename(new FolderNode(Path.Combine(folder.Location, "note.md"), isFolder: false, isProject: false));
+        Assert.IsTrue(File.Exists(Path.Combine(folder.Location, "note.md")));
+        Assert.AreEqual("note.md", window.Title);
+    });
+
+    [TestMethod]
     public void WarningsStayUntilTheyAreDismissed() => WithWindow((window, folder) =>
     {
         window.Warn("first");
@@ -251,10 +337,15 @@ public class WindowTests
         try
         {
             action(window, folder);
+            Assert.IsTrue(window.CanEndSession());
         }
         finally
         {
-            Assert.IsTrue(window.TrySave());
+            if (!window.CanEndSession())
+            {
+                // The test failed already, and a question would hide why.
+                Answer("Discard Changes");
+            }
             window.Close();
         }
     });

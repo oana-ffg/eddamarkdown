@@ -44,7 +44,14 @@ internal sealed class Settings
         {
             throw new FormatException("“folders” must be a list of absolute paths.");
         }
-        settings.Folders = [.. settings.Folders.Select(LocalPath.Normalize).Distinct(StringComparer.OrdinalIgnoreCase)];
+        try
+        {
+            settings.Folders = [.. settings.Folders.Select(LocalPath.Normalize).Distinct(StringComparer.OrdinalIgnoreCase)];
+        }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
+        {
+            throw new FormatException($"“folders” has a path that Windows does not allow. {error.Message}");
+        }
         if (!Enum.GetNames(typeof(ThemeChoice)).Contains(settings.ThemeName, StringComparer.OrdinalIgnoreCase))
         {
             throw new FormatException("“theme” must be “system”, “dark” or “light”.");

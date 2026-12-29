@@ -89,10 +89,10 @@ pub fn write(path: &Path, text: &str, bom: bool, expected: Option<u64>) -> Resul
         Some(_) => fs::canonicalize(path)?,
         None => path.to_owned(),
     };
-    if expected.is_some() {
-        // Find out about missing permission before anything happens on the disk.
-        fs::OpenOptions::new().write(true).open(&path)?;
-    }
+    let guard = match expected {
+        Some(_) => Some(platform::hold(&path)?),
+        None => None,
+    };
     // Everything temporary happens in a new folder of our own, on the same disk.
     let work = tempfile::Builder::new()
         .prefix(".edda-")
@@ -101,6 +101,7 @@ pub fn write(path: &Path, text: &str, bom: bool, expected: Option<u64>) -> Resul
         Some(expected) => overwrite(work.path(), &path, &bytes, expected),
         None => create(work.path(), &path, &bytes),
     };
+    drop(guard);
     let folder = work.path().display().to_string();
     let outcome = match saved {
         Err(Failure::Rescue(problem)) => {
@@ -201,6 +202,12 @@ mod platform {
         path::{Path, PathBuf},
     };
 
+    /// Finds out about missing permission before anything happens on the disk. Other programs can
+    /// still write to the file, because nothing here can keep them from it.
+    pub fn hold(path: &Path) -> io::Result<fs::File> {
+        fs::OpenOptions::new().write(true).open(path)
+    }
+
     /// Not every file system can do this, for example those of many USB sticks.
     fn is_unsupported(error: Errno) -> bool {
         [Errno::NOTSUP, Errno::OPNOTSUPP, Errno::INVAL, Errno::NOSYS].contains(&error)
@@ -237,15 +244,28 @@ mod platform {
 mod platform {
     use super::Failure;
     use std::{
-        io,
-        os::windows::ffi::OsStrExt,
+        fs, io,
+        os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
         path::{Path, PathBuf},
         ptr,
     };
     use windows_sys::Win32::{
         Foundation::ERROR_UNABLE_TO_MOVE_REPLACEMENT_2,
-        Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW},
+        Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, MOVEFILE_WRITE_THROUGH, MoveFileExW, ReplaceFileW,
+        },
     };
+
+    /// Finds out about missing permission before anything happens on the disk. While the result is
+    /// open, no program can write to the file, and this fails if one still might. It would go on
+    /// writing to the replaced version.
+    pub fn hold(path: &Path) -> io::Result<fs::File> {
+        fs::OpenOptions::new().write(true).open(path)?;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+            .open(path)
+    }
 
     fn wide(path: &Path) -> Vec<u16> {
         path.as_os_str().encode_wide().chain([0]).collect()
@@ -416,6 +436,22 @@ mod tests {
             .map(|e| e.unwrap().file_name());
         let names: Vec<_> = names.filter(|name| name != "._note.md").collect();
         assert_eq!(names, ["note.md"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn waits_for_a_program_that_is_still_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        let note = write(&path, "one", false, None).unwrap();
+        let mut writer = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        assert!(write(&path, "mine", false, Some(note)).is_err());
+        writer.write_all(b" and theirs").unwrap();
+        drop(writer);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one and theirs");
+        let theirs = read(&path).unwrap().stamp;
+        write(&path, "mine", false, Some(theirs)).unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[cfg(unix)]

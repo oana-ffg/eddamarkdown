@@ -184,7 +184,10 @@ internal sealed class OpenDocument
         {
             ReadFailure = error.Message;
         }
-        StateChanged?.Invoke();
+        finally
+        {
+            StateChanged?.Invoke();
+        }
     }
 
     private void TrySaving(Action action)
@@ -197,7 +200,10 @@ internal sealed class OpenDocument
         {
             SaveFailure = error.Message;
         }
-        StateChanged?.Invoke();
+        finally
+        {
+            StateChanged?.Invoke();
+        }
     }
 
     private void Write(ulong? expected)
@@ -279,20 +285,23 @@ internal sealed class OpenDocument
     /// <summary>Replaces only the part that differs, so the caret and the scroll position stay.</summary>
     private void Load(FileContent file)
     {
-        (known, bom) = (file.Stamp, file.Bom);
-        Settle(null);
         if (file.Text != Text.Text)
         {
+            // If this goes wrong halfway, the text is neither version, and only the user can say what to do with it.
+            AskAbout(file.Stamp, isAnswer: false);
             var (start, length, text) = Difference(Text.Text, file.Text);
-            using (Text.RunUpdate())
+            try
             {
                 Text.Replace(start, length, text);
-                savedVersion = Text.Version;
             }
-            // Undo must not silently revert what another program wrote.
-            Text.UndoStack.ClearAll();
+            finally
+            {
+                // Undo must not silently revert what another program wrote.
+                Text.UndoStack.ClearAll();
+            }
         }
-        savedVersion = Text.Version;
+        (known, bom, savedVersion) = (file.Stamp, file.Bom, Text.Version);
+        Settle(null);
     }
 
     private static (int Start, int Length, string Text) Difference(string before, string after)

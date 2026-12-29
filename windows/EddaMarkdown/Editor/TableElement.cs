@@ -3,20 +3,35 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.TextFormatting;
 using EddaMarkdown.Core;
+using ICSharpCode.AvalonEdit.Rendering;
 
 namespace EddaMarkdown.Editor;
 
 /// <summary>A table drawn as a grid in place of its source.</summary>
 internal sealed class TableElement(
-    int documentLength, MarkdownSpan table, IReadOnlyList<TableCell> cells, PreviewStyle style, Action<int> placeCaret)
+    int documentLength, MarkdownSpan table, IReadOnlyList<TableCell> cells, VisualLine line, PreviewStyle style,
+    Action<int> placeCaret)
     : DrawnElement(documentLength)
 {
+    private readonly int lineStart = line.StartOffset;
+
     /// <summary>The table laid out for the current width, once the line has been.</summary>
     public TableGrid? Grid { get; private set; }
 
     /// <summary>The source offset of the character under the mouse, or null when there is none.</summary>
     public int? CharacterAt(MouseEventArgs e) =>
-        Grid!.SourceOffsets(MousePosition(e)).Character;
+        SourceOffsets(MousePosition(e)).Character;
+
+    /// <summary>
+    /// Like <see cref="TableGrid.SourceOffsets"/>, but in the current text. An edit further up moves the table without
+    /// drawing it again.
+    /// </summary>
+    public (int? Character, int Caret) SourceOffsets(Point point)
+    {
+        var moved = line.StartOffset - lineStart;
+        var (character, caret) = Grid!.SourceOffsets(point);
+        return (character + moved, caret + moved);
+    }
 
     protected override (Size Size, double Baseline) Measure(double availableWidth)
     {
@@ -30,7 +45,7 @@ internal sealed class TableElement(
     {
         if (e.ChangedButton == MouseButton.Left && Keyboard.Modifiers == ModifierKeys.None)
         {
-            placeCaret(Grid!.SourceOffsets(MousePosition(e)).Caret);
+            placeCaret(SourceOffsets(MousePosition(e)).Caret);
             e.Handled = true;
         }
     }

@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using EddaMarkdown.Core;
 using EddaMarkdown.Files;
@@ -75,8 +76,20 @@ internal sealed partial class MainWindow : Window
     }
 
     /// <summary>Opens files, and adds folders to the sidebar.</summary>
-    public void OpenPaths(IEnumerable<string> paths)
+    public void OpenPaths(IReadOnlyList<string> paths)
     {
+        if (ComponentDispatcher.IsThreadModal)
+        {
+            // The question on screen is about the document that is open now.
+            ComponentDispatcher.LeaveThreadModal += OpenLater;
+            return;
+
+            void OpenLater(object sender, EventArgs e)
+            {
+                ComponentDispatcher.LeaveThreadModal -= OpenLater;
+                Dispatcher.BeginInvoke(() => OpenPaths(paths));
+            }
+        }
         foreach (var path in paths)
         {
             if (Directory.Exists(path))
@@ -90,8 +103,11 @@ internal sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>Whether Windows can shut down without losing text. Asks nothing, because there is no time for it.</summary>
+    public bool CanEndSession() => CanEnd(TrySave);
+
     /// <summary>Saves without asking anything. Returns whether the window can close without losing text.</summary>
-    public bool TrySave()
+    private bool TrySave()
     {
         Save();
         return document?.IsSaved ?? true;
@@ -100,8 +116,8 @@ internal sealed partial class MainWindow : Window
     protected override void OnActivated(EventArgs e)
     {
         base.OnActivated(e);
-        Sidebar.RetryUnavailable();
-        document?.CheckDisk();
+        // This looks at the open document, too.
+        Sidebar.Refresh();
     }
 
     protected override void OnDeactivated(EventArgs e)
@@ -113,7 +129,21 @@ internal sealed partial class MainWindow : Window
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
-        e.Cancel |= !Leave();
+        e.Cancel |= !CanEnd(() => Leave());
+    }
+
+    /// <summary>An error must not end the app together with text that is not saved.</summary>
+    private bool CanEnd(Func<bool> leave)
+    {
+        try
+        {
+            return leave();
+        }
+        catch (Exception error)
+        {
+            Warn($"Something went wrong, so the app stays open. Your text is still here. ({error.Message})");
+            return false;
+        }
     }
 
     private void AddShortcut(Key key, Action action)
@@ -215,13 +245,14 @@ internal sealed partial class MainWindow : Window
         {
             return true;
         }
-        var title = $"The text of “{document!.Name}” may be lost";
-        switch (Dialog.Ask(this, title, document.Problem ?? "", "Save as a Copy", "Discard Changes", "Go Back"))
+        var leaving = document!;
+        var title = $"The text of “{leaving.Name}” may be lost";
+        switch (Dialog.Ask(this, title, leaving.Problem ?? "", "Save as a Copy", "Discard Changes", "Go Back"))
         {
             case 0:
-                var folder = Path.GetDirectoryName(document.Location)!;
-                document.SaveCopy(deleting is not null && PathChange.IsWithin(folder, deleting) ? Path.GetDirectoryName(deleting)! : folder);
-                return document.IsSaved;
+                var folder = Path.GetDirectoryName(leaving.Location)!;
+                leaving.SaveCopy(deleting is not null && PathChange.IsWithin(folder, deleting) ? Path.GetDirectoryName(deleting)! : folder);
+                return leaving.IsSaved;
             case 1:
                 return true;
             default:
@@ -302,9 +333,9 @@ internal sealed partial class MainWindow : Window
         {
             autosave.Stop();
         }
-        else if (document.SaveFailure is null && !autosave.IsEnabled)
+        else if (document is { SaveFailure: null, ReadFailure: null } && !autosave.IsEnabled)
         {
-            // A failed save is not tried again here. It changes the folder itself, so it would never end.
+            // What failed is not tried again here. Saving changes the folder itself, so it would never end.
             // A pause that has begun is not restarted either, or a busy folder could put off saving forever.
             autosave.Start();
         }

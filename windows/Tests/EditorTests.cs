@@ -376,6 +376,25 @@ public class EditorTests
         encoder.Save(file);
     }
 
+    /// <summary>Lines that an edit further up only moves are not drawn again.</summary>
+    [TestMethod]
+    [DataRow(0, "abcd")]
+    [DataRow(3, "")]
+    public void CheckboxesAndTablesFollowEditsFurtherUp(int removed, string inserted) => WithEditor(
+        "start\n\n- [ ] task\n\n|a|b|\n|-|-|\n|[link](a.md)|x|\n", (editor, _) =>
+    {
+        editor.Document.Replace(0, removed, inserted);
+        editor.UpdateLayout();
+        var table = Tables(editor).Single();
+        var (character, caret) = table.SourceOffsets(new Point(14, 0.75 * table.Grid!.Size.Height));
+        Assert.AreEqual("a.md", editor.LinkAt(character));
+        Assert.AreEqual(7, editor.Document.GetLineByOffset(caret).LineNumber);
+
+        var expected = editor.Text.Replace("[ ]", "[x]");
+        editor.TextArea.TextView.VisualLines[2].Elements.OfType<CheckboxElement>().Single().Toggle();
+        Assert.AreEqual(expected, editor.Text);
+    });
+
     private static void WithEditor(string text, Action<MarkdownEditor, OpenDocument> action, double height = Tall) =>
         UserInterface.Run(() =>
         {

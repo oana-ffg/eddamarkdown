@@ -54,6 +54,7 @@ The document is always the real Markdown source. Styling never changes the text,
 - A file that is not UTF-8 text is not opened, and the app says why.
 - Deleting moves a file to the Trash or Recycle Bin after a confirmation. If that would lose unsaved text in the open document, the app asks about that text first.
 - A save swaps the new version in and then checks that the version it replaced was the expected one. If not, it puts that version back, and if even that fails, it keeps that version in a `.edda-` folder and says where, until the user dismisses that message. File systems that cannot swap files, such as FAT, only get the check right before replacing.
+- On Windows, a save fails while another program has the file open for writing, and is tried again like any other failed save. macOS offers no such protection: what a program writes there through a file that it opened before a save is lost.
 - If the system loses track of changes on disk, the app looks at all expanded folders again. Folders that cannot be read or watched are reported.
 
 ## Budgets

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 using ICSharpCode.AvalonEdit.Document;
 
@@ -18,9 +19,9 @@ internal sealed class Edit(int start, int length, string text, int selectionStar
 internal static class Edits
 {
     private static readonly Regex Item = new(
-        @"^(?<before>(?:[ \t]*>[ \t]?)*[ \t]*)(?<marker>[-*+]|(?<number>[0-9]{1,9})(?<sign>[.)]))(?<space>[ \t]+)(?<task>\[[ xX]\][ \t]+)?");
+        @"^(?<before>(?:[ \t]*>)*[ \t]*)(?<marker>[-*+]|(?<number>[0-9]{1,9})(?<sign>[.)]))(?<space>[ \t]+)(?<task>\[[ xX]\][ \t]+)?");
 
-    private static readonly Regex Quote = new(@"^(?:[ \t]*>[ \t]?)+");
+    private static readonly Regex Quote = new(@"^(?:[ \t]*>)+[ \t]?");
 
     /// <summary>The line break used in the text, or a plain one if it has none.</summary>
     public static string LineBreak(TextDocument document)
@@ -97,27 +98,25 @@ internal static class Edits
             last = last.PreviousLine;
         }
 
-        var result = document.GetText(first.Offset, last.EndOffset - first.Offset);
-        var (firstShift, shift) = (0, 0);
-        // From the back, so earlier positions stay right.
-        for (var line = last; ; line = line.PreviousLine)
+        var result = new StringBuilder();
+        var (newStart, newEnd, done) = (start, start + length, first.Offset);
+        for (var line = first; line is not null && line.Offset <= last.Offset; line = line.NextLine)
         {
-            var at = line.Offset - first.Offset;
-            if (line.Length > 0)
+            if (line.Length == 0)
             {
-                var spaces = result.Substring(at).TakeWhile(c => c == ' ').Count();
-                firstShift = outward ? -Math.Min(step, spaces) : step;
-                result = outward ? result.Remove(at, -firstShift) : result.Insert(at, new string(' ', step));
-                shift += firstShift;
+                continue;
             }
-            if (line == first)
-            {
-                break;
-            }
+            var spaces = outward ? document.GetText(line.Offset, Math.Min(step, line.Length)).TakeWhile(c => c == ' ').Count() : 0;
+            result.Append(document.GetText(done, line.Offset - done)).Append(' ', outward ? 0 : step);
+            done = line.Offset + spaces;
+            newStart += Shift(start);
+            newEnd += Shift(start + length);
+
+            // How far a place in or after this line moves.
+            int Shift(int place) => place < line.Offset ? 0 : outward ? -Math.Min(spaces, place - line.Offset) : step;
         }
-        var newStart = Math.Max(first.Offset, start + firstShift);
-        var newEnd = Math.Max(newStart, start + length + shift);
-        return new Edit(first.Offset, last.EndOffset - first.Offset, result, newStart, newEnd - newStart);
+        result.Append(document.GetText(done, last.EndOffset - done));
+        return new Edit(first.Offset, last.EndOffset - first.Offset, result.ToString(), newStart, newEnd - newStart);
     }
 
     private static string NextItem(Match item)

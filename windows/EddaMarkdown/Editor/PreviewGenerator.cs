@@ -77,13 +77,15 @@ internal sealed class PreviewGenerator(LivePreview preview, ImageStore images, A
             .Where(span => span.Kind == SpanKind.TableCell)
             .Select(span => new TableCell(preview.Analysis, span, CurrentContext.Document))
             .ToList();
-        return new TableElement(end - table.Start, table, cells, preview.Style, placeCaret);
+        return new TableElement(end - table.Start, table, cells, CurrentContext.VisualLine, preview.Style, placeCaret);
     }
 
     private CheckboxElement CreateCheckbox(MarkdownSpan task, int length)
     {
-        var (document, isChecked) = (CurrentContext.Document, task.A == 1);
+        var (document, line, isChecked) = (CurrentContext.Document, CurrentContext.VisualLine, task.A == 1);
+        // An edit further up moves the line without drawing it again.
+        var place = task.Start + 1 - line.StartOffset;
         return new CheckboxElement(
-            length, isChecked, () => document.Replace(task.Start + 1, 1, isChecked ? " " : "x"), preview.Style.Palette);
+            length, isChecked, () => document.Replace(line.StartOffset + place, 1, isChecked ? " " : "x"), preview.Style.Palette);
     }
 }

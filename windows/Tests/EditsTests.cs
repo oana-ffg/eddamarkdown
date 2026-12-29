@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using EddaMarkdown.Editor;
 using ICSharpCode.AvalonEdit.Document;
 
@@ -47,9 +48,21 @@ public class EditsTests
     [DataRow("1. ‸a\n\n2. b‸\nc", false, "   1. ‸a\n\n   2. b‸\nc")]
     [DataRow("  - a‸", true, "- a‸")]
     [DataRow("- a‸", true, "- a‸")]
+    [DataRow("‸- a\n ‸  xyz", true, "‸- a\n‸ xyz")]
     [DataRow("plain‸", false, null)]
     public void ItemsMoveInAndOut(string before, bool outward, string? after) =>
         Assert.AreEqual(after, Apply(before, (text, start, length) => Edits.Indent(text, start, length, outward)));
+
+    [TestMethod]
+    public void LargeAndDeepTextIsFast()
+    {
+        var watch = Stopwatch.StartNew();
+        var quotes = string.Concat(Enumerable.Repeat("> ", 60));
+        Assert.AreEqual(quotes + "text\n" + quotes + "‸", NewLine(quotes + "text‸"));
+        var list = new TextDocument(string.Concat(Enumerable.Repeat("- nearly thirty characters.\n", 10_000)));
+        Assert.IsNotNull(Edits.Indent(list, 0, list.TextLength, outward: false));
+        Assert.IsLessThan(500, watch.ElapsedMilliseconds);
+    }
 
     [TestMethod]
     [DataRow("a\nb\r\nc\rd", "x\r\ny", "a\r\nb\r\nc\r\nd")]

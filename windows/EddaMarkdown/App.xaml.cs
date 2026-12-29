@@ -36,7 +36,7 @@ internal sealed partial class App : Application
     {
         base.OnSessionEnding(e);
         // Windows then says that this app still has something to do.
-        e.Cancel = window?.TrySave() == false;
+        e.Cancel = window?.CanEndSession() == false;
     }
 
     /// <summary>The app was started again.</summary>

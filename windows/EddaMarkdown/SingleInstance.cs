@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Threading;
+using EddaMarkdown.Core;
 
 namespace EddaMarkdown;
 
@@ -46,7 +47,7 @@ internal static class SingleInstance
         AllowSetForegroundWindow(AnyProcess);
         using var client = new NamedPipeClientStream(".", name, PipeDirection.Out);
         client.Connect((int)Patience.TotalMilliseconds);
-        using var writer = new StreamWriter(client, new UTF8Encoding(false));
+        using var writer = new StreamWriter(client, EddaCore.StrictUtf8);
         writer.Write(string.Join("\n", paths));
     }
 

@@ -32,6 +32,9 @@ internal sealed class FileContent(string text, bool bom, ulong stamp)
 /// <summary>The Rust library that both apps share. See <c>core/include/edda.h</c>.</summary>
 internal static unsafe class EddaCore
 {
+    /// <summary>Windows allows names that are not valid text. Replacing the broken part could lead to another file.</summary>
+    public static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     public static Analysis Analyze(string text)
     {
         NativeAnalysis native;
@@ -106,7 +109,17 @@ internal static unsafe class EddaCore
         }
     }
 
-    private static byte[] Utf8(string path) => Encoding.UTF8.GetBytes(path + '\0');
+    private static byte[] Utf8(string path)
+    {
+        try
+        {
+            return StrictUtf8.GetBytes(path + '\0');
+        }
+        catch (EncoderFallbackException)
+        {
+            throw new EddaFileException(FileStatus.Failed, "The name has a broken character. Rename the file to use it here.");
+        }
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly struct NativeText
