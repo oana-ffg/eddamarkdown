@@ -79,7 +79,8 @@ def build_mac_app(source, signing_tool, folder):
     run("xcrun", "stapler", "staple", app)
     run("codesign", "--verify", "--deep", "--strict", app)
     run("spctl", "--assess", "--type", "execute", app)
-    run("lipo", app / "Contents/MacOS/EddaMarkdown", "-verify_arch", "arm64", "x86_64")
+    if set(output("lipo", "-archs", app / "Contents/MacOS/EddaMarkdown").decode().split()) != {"arm64", "x86_64"}:
+        sys.exit("The Mac app does not run on all Macs.")
     check_size(app.rglob("*"))
     # Again, now with Apple's ticket in it.
     archive.unlink()
@@ -158,6 +159,7 @@ def main():
     parser.add_argument("--publish", action="store_true", help="create the release on GitHub")
     options = parser.parse_args()
 
+    notes = options.notes.read_text(encoding="utf-8")
     commit = commit_to_release()
     folder = Path(tempfile.mkdtemp(prefix="eddamarkdown-release-"))
     # Nobody else works in this copy while it builds.
@@ -165,7 +167,8 @@ def main():
     run("git", "clone", "--quiet", "--no-local", ROOT, source)
     run("git", "checkout", "--quiet", "--detach", commit, folder=source)
     version = re.search(r'^version = "(.+)"', (source / "Cargo.toml").read_text(encoding="utf-8"), re.MULTILINE)[1]
-    if output("git", "ls-remote", "origin", f"refs/tags/v{version}"):
+    # The tag of this commit may be from an attempt that failed right after it.
+    if output("git", "ls-remote", "origin", f"refs/tags/v{version}").decode().split()[:1] not in ([], [commit]):
         sys.exit(f"There is a version {version} already. Change it in Cargo.toml.")
     information = plistlib.loads((source / "mac/Info.plist").read_bytes())
     key = update_key(information["SUPublicEDKey"])
@@ -191,7 +194,7 @@ def main():
         # GitHub refuses this if the tag exists for another commit.
         run("git", "push", "origin", f"{commit}:refs/tags/v{version}")
         run("gh", "release", "create", f"v{version}", *files, "--repo", REPOSITORY, "--verify-tag",
-            "--title", f"EddaMarkdown {version}", "--notes-file", options.notes.resolve())
+            "--title", f"EddaMarkdown {version}", "--notes", notes)
 
 
 main()

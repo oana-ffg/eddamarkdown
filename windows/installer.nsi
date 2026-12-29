@@ -14,7 +14,7 @@ RequestExecutionLevel user
 !define FOLDER "$LOCALAPPDATA\Programs\${APP}"
 !define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 ; Where the app keeps the setups that it downloads.
-!define DOWNLOADS "$LOCALAPPDATA\${APP}"
+!define DOWNLOADS "$LOCALAPPDATA\${APP} Updates"
 !define RUN_ONCE "Software\Microsoft\Windows\CurrentVersion\RunOnce"
 
 Name "${APP}"
@@ -74,12 +74,22 @@ Section
   ${If} ${FileExists} "${FOLDER}.old\*.*"
   ${AndIfNot} ${FileExists} "${FOLDER}\*.*"
     ; An earlier setup was interrupted.
+    WriteRegStr HKCU "${RUN_ONCE}" "${APP}" '"$EXEPATH" /S'
+    ClearErrors
     Rename "${FOLDER}.old" "${FOLDER}"
+    ${If} ${Errors}
+      !insertmacro FAIL "EddaMarkdown is in ${FOLDER}.old and could not be put back. Restart Windows or run this setup again."
+    ${EndIf}
+    DeleteRegValue HKCU "${RUN_ONCE}" "${APP}"
   ${EndIf}
   ${If} ${Silent}
   ${AndIf} ${FileExists} "${FOLDER}\${APP}.exe"
     ; An update that waited may be older than what was installed meanwhile.
+    ClearErrors
     ${GetFileVersion} "${FOLDER}\${APP}.exe" $0
+    ${If} ${Errors}
+      !insertmacro FAIL "The version of the installed EddaMarkdown could not be read."
+    ${EndIf}
     ${VersionCompare} "$0" "${VERSION}" $1
     ${If} $1 = 1
       Quit

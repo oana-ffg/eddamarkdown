@@ -116,11 +116,14 @@ public class UpdatesTests
         await Create(again).Check();
         Assert.AreEqual(2, again.Requests.Count);
 
+        var other = folder.Write("updates/1.4.0.md", "not from here");
+
         // The app starts again, and is still the same version.
         var updates = Create(Server(Newer, NewerSignature, Installer));
         updates.FinishLast();
         Assert.AreEqual("Version 1.3.0 could not be installed when EddaMarkdown closed.", failures.Single());
         Assert.IsFalse(File.Exists(old));
+        Assert.IsTrue(File.Exists(other));
         Assert.IsFalse(File.Exists(Downloaded));
         await updates.Check();
         StringAssert.StartsWith(updates.Status, "Version 1.3.0 is ready.");

@@ -67,7 +67,7 @@ internal sealed class Updates
         var key = app.GetCustomAttributes<AssemblyMetadataAttribute>().Single(data => data.Key == "UpdateKey").Value;
         return new Updates(
             new HttpClientHandler(), Convert.FromBase64String(key), new Version(app.GetName().Version.ToString(3)),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EddaMarkdown"));
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EddaMarkdown Updates"));
     }
 
     /// <summary>
@@ -79,9 +79,13 @@ internal sealed class Updates
         {
             return;
         }
-        foreach (var installer in Directory.GetFiles(downloads))
+        foreach (var installer in Directory.GetFiles(downloads, "*.exe"))
         {
-            if (Version.TryParse(Path.GetFileNameWithoutExtension(installer), out var version) && version > Current)
+            if (!Version.TryParse(Path.GetFileNameWithoutExtension(installer), out var version))
+            {
+                continue;
+            }
+            if (version > Current)
             {
                 Failed?.Invoke($"Version {version} could not be installed when EddaMarkdown closed.");
             }

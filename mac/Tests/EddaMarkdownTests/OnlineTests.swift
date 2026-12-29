@@ -161,6 +161,10 @@ final class OnlineTests: XCTestCase {
         ])
         XCTAssertFalse(isFailure(.noUpdateError))
         XCTAssertFalse(isFailure(.downloadError, because: offline))
+        XCTAssertFalse(isFailure(.downloadError, because: URLError(.timedOut) as NSError))
+        for code in [URLError.cannotCreateFile, .cannotWriteToFile, .downloadDecodingFailedToComplete] {
+            XCTAssertTrue(isFailure(.downloadError, because: URLError(code) as NSError))
+        }
         XCTAssertTrue(isFailure(.downloadError), "This is what an answer like 404 leads to.")
         XCTAssertTrue(isFailure(.signatureError))
         XCTAssertTrue(isFailure(.validationError))

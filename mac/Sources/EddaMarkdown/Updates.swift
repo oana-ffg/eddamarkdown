@@ -65,9 +65,14 @@ final class Updates: NSObject, SPUUpdaterDelegate {
         _ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
         immediateInstallationBlock install: @escaping () -> Void
     ) -> Bool {
-        UserDefaults.standard.set(item.versionString, forKey: Self.expected)
+        expect(item)
         return false
     }
+
+    /// The user chose to install at once.
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) { expect(item) }
+
+    private func expect(_ item: SUAppcastItem) { UserDefaults.standard.set(item.versionString, forKey: Self.expected) }
 
     func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
         if choice == .skip { UserDefaults.standard.removeObject(forKey: Self.expected) }
@@ -86,7 +91,10 @@ final class Updates: NSObject, SPUUpdaterDelegate {
     static func isFailure(_ error: NSError) -> Bool {
         let normal: [SUError] = [.noUpdateError, .installationCanceledError]
         if error.domain == SUSparkleErrorDomain, normal.contains(where: { Int($0.rawValue) == error.code }) { return false }
-        return cause(of: error).domain != NSURLErrorDomain
+        let cause = cause(of: error)
+        // A full disk is among these, too, and is not normal.
+        let isAboutFiles = URLError.downloadDecodingFailedToComplete.rawValue...URLError.cannotCreateFile.rawValue ~= cause.code
+        return cause.domain != NSURLErrorDomain || isAboutFiles
     }
 
     /// Sparkle's own errors do not say more than that something went wrong, and may have the reason inside.
