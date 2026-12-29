@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <Version>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../../Cargo.toml')), '(?m)^version = "([^"]+)"').Groups[1].Value)</Version>
+    <Copyright>Copyright (c) 2026 EddaMarkdown contributors</Copyright>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon Condition="Exists('../../assets/AppIcon.ico')">../../assets/AppIcon.ico</ApplicationIcon>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
+    <Reference Include="System.Runtime.Serialization" />
+    <InternalsVisibleTo Include="EddaMarkdown.Tests" />
+    <None Include="../../LICENSE;../../THIRD_PARTY_NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- The core needs the MSVC linker, so other systems can only compile the C# code. -->
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+    <CoreTargetDir>$(MSBuildThisFileDirectory)..\..\target\windows</CoreTargetDir>
+    <CoreLibrary>$(CoreTargetDir)\x86_64-pc-windows-msvc\release\edda_core.dll</CoreLibrary>
+  </PropertyGroup>
+  <Target Name="BuildCore" BeforeTargets="AssignTargetPaths" Condition="'$(OS)' == 'Windows_NT'">
+    <!-- Cargo reads .cargo/config.toml from the folder it runs in. -->
+    <Exec WorkingDirectory="$(MSBuildThisFileDirectory).."
+          Command="cargo build --release --locked --package edda-core --manifest-path ..\Cargo.toml --target x86_64-pc-windows-msvc --target-dir &quot;$(CoreTargetDir)&quot;" />
+    <ItemGroup>
+      <None Include="$(CoreLibrary)" Link="edda_core.dll" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+</Project>

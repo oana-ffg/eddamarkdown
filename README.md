@@ -39,6 +39,14 @@ mac/build.sh          # builds mac/build/EddaMarkdown.app
 cd mac && swift test  # after build.sh, which builds the core
 ```
 
+**Windows 10 or 11**, with the [.NET SDK](https://dotnet.microsoft.com/download) 10 or newer and the Visual Studio Build Tools for C++:
+
+```powershell
+cd windows
+dotnet build EddaMarkdown -c Release   # builds EddaMarkdown\bin\Release\net48\EddaMarkdown.exe
+dotnet run --project Tests -c Release
+```
+
 ## License
 
 [MIT](LICENSE). The apps include the components in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).

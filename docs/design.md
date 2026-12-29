@@ -21,7 +21,7 @@ Stored as JSON in `~/Library/Application Support/EddaMarkdown/settings.json` or 
 | --- | --- | --- |
 | `folders` | Project folders to load at startup, as absolute paths | `[]` |
 | `theme` | `system`, `dark` or `light` | `system` |
-| `fontSize` | Body text size in points | `15` |
+| `fontSize` | Body text size, in points on macOS and in 1/96 inch on Windows | `15` |
 | `reopenLast` | Reopen the last document at startup | `true` |
 | `lastFile` | The last open document | none |
 
@@ -46,8 +46,9 @@ The document is always the real Markdown source. Styling never changes the text,
 
 - The app saves by itself one second after the last edit, when the document changes, when the app loses focus and when it closes. ⌘S / Ctrl+S saves at once.
 - Only the text the user typed changes. Line endings, a byte order mark, trailing spaces and the final line break stay as they were. New lines, also in pasted and dropped text, use the document's existing line ending.
-- `edda_write` refuses to replace a file that another program changed. If there are no unsaved edits, the app loads the new version and keeps the caret and scroll position. If there are, it stops saving that document and asks: keep mine, load theirs, or save mine as a copy next to it. An answer only covers the version it was asked about: anything newer is a new conflict, and the app says so.
-- A file that another program deleted is not created again without asking. The window offers to save it again.
+- `edda_write` refuses to replace a file that another program changed. If there are no unsaved edits, the app loads the new version and keeps the caret and scroll position. If there are, it stops saving that document and asks: keep mine, load theirs, or save mine as a copy next to it. An answer only covers the version it was asked about: any other one, also the version from before the conflict, is a new conflict, and the app says so. A conflict ends with an answer that worked, or when the file has the same text as the window.
+- A file that another program deleted is not created again without asking. The window offers to save it again. If it comes back as it was, saving goes on.
+- A note whose file cannot be read may exist only in the window, so the app asks before it goes away.
 - Text that an input method is still composing is not saved. Saving, reloading and switching wait for it or accept it first.
 - A save that fails stays visible in the window until it succeeds, and the text stays in the editor. It is tried again on the next edit, and when the app loses focus. The app does not switch documents or quit over unsaved text without asking.
 - A file that is not UTF-8 text is not opened, and the app says why.

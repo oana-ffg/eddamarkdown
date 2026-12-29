@@ -10,5 +10,6 @@ rust-version = "1.99"
 [profile.release]
 lto = "fat"
 codegen-units = 1
-opt-level = "s"
+# The analysis runs on every key. "s" would save 35 KB and take almost twice as long.
+opt-level = 2
 strip = "symbols"

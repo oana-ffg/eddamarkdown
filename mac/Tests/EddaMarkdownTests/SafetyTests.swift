@@ -87,7 +87,7 @@ final class SafetyTests: XCTestCase {
             check("keep mine", mayReplace: asked, mayCreate: note.status.question == .missing) { note.keepMine() }
         case 14:
             if Bool.random(using: &random) { interfere(&random) }
-            check("load theirs", mayDropText: asked != nil) { note.loadTheirs() }
+            check("load theirs", mayLoad: asked) { note.loadTheirs() }
         case 15, 16:
             isWanted = true
             check("start typing", isTyping: true) {
@@ -155,7 +155,7 @@ final class SafetyTests: XCTestCase {
 
     /// Lets the app do something and checks what became of the file and the text.
     private func check(
-        _ name: String, mayReplace: String? = nil, mayCreate: Bool = false, mayDropText: Bool = false,
+        _ name: String, mayReplace: String? = nil, mayCreate: Bool = false, mayLoad: String? = nil,
         isTyping: Bool = false, isMove: Bool = false, _ action: () -> Void
     ) {
         let (diskBefore, textBefore, wasWanted, before) = (disk(), note.editor.string, isWanted, note.status.question)
@@ -177,7 +177,7 @@ final class SafetyTests: XCTestCase {
         }
         hasFailed = (hasFailed || name == "save") && !isTyping && isWanted && note.hasUnsavedText && note.status.question == nil
         if text != textBefore, !isTyping {
-            XCTAssertTrue(mayDropText || !wasWanted, "dropped text")
+            XCTAssertTrue(!wasWanted || text == mayLoad, "dropped text for something the user was not asked about")
             XCTAssertEqual(text, diskAfter, "loaded something that is not in the file")
         }
         if !note.hasUnsavedText {

@@ -1,0 +1,34 @@
+<Window x:Class="EddaMarkdown.Ui.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="clr-namespace:EddaMarkdown.Ui"
+        xmlns:editor="clr-namespace:EddaMarkdown.Editor"
+        x:ClassModifier="internal"
+        Title="EddaMarkdown" Width="1080" Height="720" MinWidth="480" MinHeight="300"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource Background}" Foreground="{DynamicResource Text}" FontSize="13"
+        TextOptions.TextFormattingMode="Display">
+  <Grid>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="260" MinWidth="140" MaxWidth="480" />
+      <ColumnDefinition />
+    </Grid.ColumnDefinitions>
+    <ui:Sidebar x:Name="Sidebar" />
+    <GridSplitter Width="6" HorizontalAlignment="Right" Background="Transparent" Focusable="False" />
+
+    <Grid Grid.Column="1">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto" />
+        <RowDefinition Height="Auto" />
+        <RowDefinition />
+      </Grid.RowDefinitions>
+      <ui:Notice x:Name="AppNotice" />
+      <ui:Notice x:Name="DocumentNotice" Grid.Row="1" />
+      <editor:MarkdownEditor x:Name="Editor" Grid.Row="2" Visibility="Collapsed" />
+      <StackPanel x:Name="Welcome" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <TextBlock x:Name="WelcomeText" Foreground="{DynamicResource Muted}" />
+        <Button x:Name="AddFolderButton" Margin="0,12,0,0" HorizontalAlignment="Center" Content="Add Folder…" />
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>
