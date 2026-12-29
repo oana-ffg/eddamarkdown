@@ -23,6 +23,9 @@ pub enum FileError {
     Changed,
     /// Saving this file could damage it, because it is not UTF-8 text.
     NotText,
+    /// Two programs saved at the same moment, and one version is only in the folder that this
+    /// message names. The file itself holds one of the others.
+    Rescued(String),
     Io(io::Error),
 }
 
@@ -31,6 +34,7 @@ impl fmt::Display for FileError {
         match self {
             Self::Changed => write!(f, "The file was changed by another program."),
             Self::NotText => write!(f, "The file is not UTF-8 text."),
+            Self::Rescued(message) => message.fmt(f),
             Self::Io(error) => error.fmt(f),
         }
     }
@@ -101,10 +105,10 @@ pub fn write(path: &Path, text: &str, bom: bool, expected: Option<u64>) -> Resul
     let outcome = match saved {
         Err(Failure::Rescue(problem)) => {
             let folder = work.keep();
-            return Err(FileError::Io(io::Error::other(format!(
+            return Err(FileError::Rescued(format!(
                 "{problem} It is in {}.",
                 folder.display()
-            ))));
+            )));
         }
         Err(Failure::Clean(error)) => Err(error),
         Ok(()) => Ok(stamp(&bytes)),

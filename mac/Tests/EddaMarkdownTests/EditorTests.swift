@@ -233,6 +233,11 @@ final class EditorTests: XCTestCase {
             let row = try fragments(editor)[2]
             XCTAssertEqual(editor.link(at: NSPoint(x: row.minX + 25, y: row.midY)), .web(URL(string: address)!))
         }
+        for (label, isLink) in [("a", true), ("b", false)] {
+            editor.load("text\n\n|[alpha][a]|\n|-|\n|[beta][b]|\n\n[\(label)]: https://a.dev\n", folder: nil)
+            let row = try fragments(editor)[2]
+            XCTAssertEqual(editor.link(at: NSPoint(x: row.minX + 25, y: row.midY)) != nil, isLink)
+        }
     }
 
     func testTablesThatDoNotMatchTheirSourceStaySource() throws {

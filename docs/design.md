@@ -49,10 +49,10 @@ The document is always the real Markdown source. Styling never changes the text,
 - `edda_write` refuses to replace a file that another program changed. If there are no unsaved edits, the app loads the new version and keeps the caret and scroll position. If there are, it stops saving that document and asks: keep mine, load theirs, or save mine as a copy next to it. An answer only covers the version it was asked about: anything newer is a new conflict, and the app says so.
 - A file that another program deleted is not created again without asking. The window offers to save it again.
 - Text that an input method is still composing is not saved. Saving, reloading and switching wait for it or accept it first.
-- A save that fails stays visible in the window until it succeeds, and the text stays in the editor. It is tried again on the next edit, or a while after something changes on disk. The app does not switch documents or quit over unsaved text without asking.
+- A save that fails stays visible in the window until it succeeds, and the text stays in the editor. It is tried again on the next edit, and when the app loses focus. The app does not switch documents or quit over unsaved text without asking.
 - A file that is not UTF-8 text is not opened, and the app says why.
 - Deleting moves a file to the Trash or Recycle Bin after a confirmation. If that would lose unsaved text in the open document, the app asks about that text first.
-- A save swaps the new version in and then checks that the version it replaced was the expected one. If not, it puts that version back, and if even that fails, it keeps that version in a `.edda-` folder and says where. File systems that cannot swap files, such as FAT, only get the check right before replacing.
+- A save swaps the new version in and then checks that the version it replaced was the expected one. If not, it puts that version back, and if even that fails, it keeps that version in a `.edda-` folder and says where, until the user dismisses that message. File systems that cannot swap files, such as FAT, only get the check right before replacing.
 - If the system loses track of changes on disk, the app looks at all expanded folders again. Folders that cannot be read or watched are reported.
 
 ## Budgets

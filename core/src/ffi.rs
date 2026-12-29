@@ -13,6 +13,7 @@ const CHANGED: i32 = 1;
 const NOT_TEXT: i32 = 2;
 const FAILED: i32 = 3;
 const MISSING: i32 = 4;
+const RESCUED: i32 = 5;
 
 /// UTF-16 text owned by this library.
 #[repr(C)]
@@ -86,6 +87,7 @@ unsafe fn file_call(
         Ok(Ok(())) => return OK,
         Ok(Err(e @ FileError::Changed)) => (CHANGED, e.to_string()),
         Ok(Err(e @ FileError::NotText)) => (NOT_TEXT, e.to_string()),
+        Ok(Err(e @ FileError::Rescued(_))) => (RESCUED, e.to_string()),
         Ok(Err(FileError::Io(e))) if e.kind() == ErrorKind::NotFound => (MISSING, e.to_string()),
         Ok(Err(e @ FileError::Io(_))) => (FAILED, e.to_string()),
         Err(_) => (FAILED, "Internal error in edda-core.".to_owned()),

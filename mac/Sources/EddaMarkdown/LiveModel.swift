@@ -28,6 +28,16 @@ struct Table {
     var cells: [Int] = []
     /// Positions of its link and image spans in the analysis.
     var links: [Int] = []
+
+    /// Equal for tables that look and behave the same. The source alone does not tell, because
+    /// reference links are defined elsewhere in the document.
+    func identity(in text: NSString, _ analysis: Analysis) -> String {
+        let links = links.map { position in
+            let span = analysis.spans[position]
+            return "\(Int(span.start) - range.location) \(span.range.length) \(span.type) \(analysis.destination(of: span))"
+        }
+        return ([text.substring(with: range)] + links).joined(separator: "\0")
+    }
     /// How many quotes it is in.
     var depth: Int
 

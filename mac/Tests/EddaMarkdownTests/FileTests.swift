@@ -166,6 +166,37 @@ final class FileTests: XCTestCase {
         XCTAssertEqual(note.status, saved)
     }
 
+    func testLoadTheirsNeverSavesMine() throws {
+        let (note, url) = try opened("base")
+        type("mine ", into: note)
+        _ = try file("note.md", "theirs")
+        note.checkDisk()
+        _ = try file("note.md", "base")
+        note.loadTheirs()
+        note.checkDisk()
+        RunLoop.main.run(until: .now + 1.3)
+        XCTAssertTrue(isConflict(note))
+        XCTAssertEqual(try text(url), "base")
+        note.loadTheirs()
+        XCTAssertEqual(note.editor.string, "base")
+        XCTAssertEqual(note.status, saved)
+    }
+
+    func testAFailedSaveIsNotRepeatedByItself() throws {
+        let (note, url) = try opened("one")
+        type("x", into: note)
+        chmod(url.path, 0o400)
+        XCTAssertFalse(note.save())
+        chmod(url.path, 0o600)
+        note.checkDisk()
+        RunLoop.main.run(until: .now + 1.3)
+        XCTAssertEqual(try text(url), "one")
+        guard case .failed = note.status.problem else { return XCTFail("\(note.status)") }
+        type("y", into: note)
+        waitUntilSaved(note)
+        XCTAssertEqual(try text(url), "xyone")
+    }
+
     func testTheLastCopyOfADeletedNoteIsNotDropped() throws {
         let (note, url) = try opened("one")
         try FileManager.default.removeItem(at: url)
@@ -176,11 +207,18 @@ final class FileTests: XCTestCase {
         XCTAssertFalse(note.save(), "the text exists nowhere else")
         chmod(folder.path, 0o700)
 
+        _ = try file("note.md", "different")
+        note.checkDisk()
+        XCTAssertTrue(isConflict(note), "the user wanted a copy of this text")
+        XCTAssertEqual(note.editor.string, "one")
+        note.loadTheirs()
+
+        try FileManager.default.removeItem(at: url)
         note.checkDisk()
         _ = try file("note.md", "created again")
         note.keepMine()
         XCTAssertTrue(isConflict(note))
-        XCTAssertEqual(note.editor.string, "one")
+        XCTAssertEqual(note.editor.string, "different")
         XCTAssertEqual(try text(url), "created again")
     }
 

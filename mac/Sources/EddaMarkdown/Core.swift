@@ -37,11 +37,13 @@ enum FileFailure: LocalizedError {
     case changed(String)
     /// The file or its folder does not exist.
     case missing(String)
+    /// Another program saved at the same moment. The message says where its version is now.
+    case rescued(String)
     case other(String)
 
     var errorDescription: String? {
         switch self {
-        case .changed(let message), .missing(let message), .other(let message): message
+        case .changed(let message), .missing(let message), .rescued(let message), .other(let message): message
         }
     }
 }
@@ -82,6 +84,7 @@ struct FileContent {
         case EDDA_OK: return
         case EDDA_CHANGED: throw FileFailure.changed(take(message))
         case EDDA_MISSING: throw FileFailure.missing(take(message))
+        case EDDA_RESCUED: throw FileFailure.rescued(take(message))
         default: throw FileFailure.other(take(message))
         }
     }

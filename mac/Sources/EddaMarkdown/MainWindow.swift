@@ -8,6 +8,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     private let note: NoteController
     private let noteBanner = Banner()
     private let appBanner = Banner()
+    private var warnings: [String] = []
     private let welcome = NSStackView()
     private lazy var quickOpen = QuickOpen(
         onOpen: { [weak self] in _ = self?.open($0) }, onFailure: { [weak self] in self?.warn($0) })
@@ -81,6 +82,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
 
     private func connect() {
         note.onStatusChange = { [weak self] in self?.noteChanged() }
+        note.onRescue = { [weak self] in self?.reportRescue($0) }
         note.onMove = { [weak self] in self?.noteMoved() }
         editor.onFollow = { [weak self] in self?.follow($0) }
         settings.onChange = { [weak self] in self?.settingsChanged(from: $0) }
@@ -274,8 +276,23 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
         welcome.setViews(hasFolders ? [label] : [label, button], in: .center)
     }
 
+    /// Shows a message until the user dismisses it.
     private func warn(_ message: String) {
-        appBanner.show(message, [.init(title: "Dismiss") { [appBanner] in appBanner.isHidden = true }])
+        if !warnings.contains(message) { warnings.append(message) }
+        appBanner.show(warnings.joined(separator: "\n"), [.init(title: "Dismiss") { [weak self] in
+            self?.warnings = []
+            self?.appBanner.isHidden = true
+        }])
+    }
+
+    /// The app may be about to quit, so a banner alone could go unseen.
+    private func reportRescue(_ message: String) {
+        warn(message)
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Two programs saved the same file at once"
+        alert.informativeText = message
+        alert.runModal()
     }
 
     func windowDidResignKey(_ notification: Notification) { note.save() }

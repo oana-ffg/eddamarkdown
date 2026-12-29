@@ -31,6 +31,9 @@ enum {
     EDDA_NOT_TEXT = 2,  // Not UTF-8, so editing could damage it.
     EDDA_FAILED = 3,
     EDDA_MISSING = 4,   // The file or its folder does not exist.
+    // Another program saved at the same moment, and its version is only in the folder that the
+    // message names. Show the message until the user has seen it, then read the file again.
+    EDDA_RESCUED = 5,
 };
 
 typedef struct { uint32_t start, end, kind, a, b, align; } EddaSpan;

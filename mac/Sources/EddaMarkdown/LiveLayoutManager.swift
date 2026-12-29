@@ -41,9 +41,7 @@ final class LiveLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             forgetTables(measured: true)
         }
         if let layout = layouts[table.range.location] { return layout }
-        // A reference link gets its destination from elsewhere in the document.
-        let destinations = table.links.map { model.analysis.destination(of: model.analysis.spans[$0]) }
-        let key = ([source.substring(with: table.range)] + destinations).joined(separator: "\0") as NSString
+        let key = table.identity(in: source, model.analysis) as NSString
         let layout = measured.object(forKey: key)
             ?? TableLayout(table, analysis: model.analysis, source: source, styler: styler, width: width - table.indent)
         measured.setObject(layout, forKey: key, cost: layout.cost)

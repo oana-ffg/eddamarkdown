@@ -25,13 +25,13 @@ final class NoteController {
     /// Called when another file is open, or the same one at another place.
     var onMove: () -> Void = {}
     var onStatusChange: () -> Void = {}
+    /// Called with a message that the user must not miss, whatever happens to the document.
+    var onRescue: (String) -> Void = { _ in }
     /// The version on disk that the text is based on.
     private var bom = false
     private var stamp: UInt64 = 0
     private var timer: Timer?
     private static let delay: TimeInterval = 1
-    /// Saving again too soon would never end, because a save itself changes the folder.
-    private static let delayAfterFailure: TimeInterval = 10
 
     init(editor: EditorView) {
         self.editor = editor
@@ -78,7 +78,7 @@ final class NoteController {
         status.isEdited = true
         guard !needsDecision else { return }
         stopTimer()
-        startTimer(after: Self.delay)
+        startTimer()
     }
 
     private func stopTimer() {
@@ -87,16 +87,16 @@ final class NoteController {
     }
 
     /// Leaves a running timer alone. Only the user's edits put off saving.
-    private func startTimer(after delay: TimeInterval) {
+    private func startTimer() {
         guard timer == nil else { return }
-        timer = .scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in self?.catchUp() }
+        timer = .scheduledTimer(withTimeInterval: Self.delay, repeats: false) { [weak self] _ in self?.catchUp() }
     }
 
     /// Does what an edit or a change on disk left to do.
     private func catchUp() {
         timer = nil
         // Half-typed characters of an input method are not text yet.
-        if editor.hasMarkedText() { return startTimer(after: Self.delay) }
+        if editor.hasMarkedText() { return startTimer() }
         if status.isEdited, !needsDecision { save() } else { checkDisk() }
     }
 
@@ -119,6 +119,10 @@ final class NoteController {
             let isAnswer = needsDecision
             status.problem = nil
             compare(isAnswer: isAnswer)
+        } catch FileFailure.rescued(let message) {
+            status.problem = nil
+            compare(isAnswer: true)
+            onRescue(message)
         } catch {
             fail(error)
         }
@@ -137,7 +141,7 @@ final class NoteController {
 
     /// Loads the file again if another program changed it. With unsaved edits, that is a conflict.
     func checkDisk() {
-        if editor.hasMarkedText() { startTimer(after: Self.delay) } else { compare(isAnswer: false) }
+        if editor.hasMarkedText() { startTimer() } else { compare(isAnswer: false) }
     }
 
     private func compare(isAnswer: Bool) {
@@ -146,11 +150,13 @@ final class NoteController {
             let disk = try FileContent(reading: url)
             if !status.isEdited || (disk.text as NSString).isEqual(editor.text) {
                 take(disk)
+            } else if case .conflict(disk.stamp, _) = status.problem {
+                // The user is being asked about exactly this version.
             } else if disk.stamp == stamp {
-                // A failed save stays visible until one succeeds.
-                if needsDecision { status.problem = nil }
                 status.isMissing = false
-                startTimer(after: status.problem == nil ? Self.delay : Self.delayAfterFailure)
+                if needsDecision { status.problem = nil }
+                // A failed save is not tried again here. It changes the folder itself, so it would never end.
+                if status.problem == nil { startTimer() }
             } else if case .conflict = status.problem {
                 // The question on the screen stays about the version it was asked for.
             } else {
@@ -200,8 +206,7 @@ final class NoteController {
             if disk.stamp == theirs {
                 take(disk)
             } else {
-                status.problem = nil
-                compare(isAnswer: true)
+                status.problem = .conflict(disk.stamp, isRenewed: true)
             }
         } catch {
             fail(error)
@@ -214,6 +219,8 @@ final class NoteController {
     func saveCopy() -> Bool {
         guard let url else { return false }
         editor.finishComposing()
+        // Also without edits, this text is what the user wants to keep, even if copying fails.
+        status.isEdited = true
         let copy = url.available(suffix: " (my version)")
         do {
             stamp = try FileContent.write(editor.text, bom: bom, to: copy, replacing: nil)
