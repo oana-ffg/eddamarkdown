@@ -4,9 +4,13 @@ import XCTest
 final class FileTests: XCTestCase {
     private var folder: URL!
     private let saved = NoteController.Status()
+    private static let delay = 0.15
+
+    /// Long enough for anything that wants to save by itself.
+    private func waitForAutosave() { RunLoop.main.run(until: .now + 3 * Self.delay) }
 
     private func isConflict(_ note: NoteController) -> Bool {
-        if case .conflict = note.status.problem { true } else { false }
+        if case .conflict = note.status.question { true } else { false }
     }
 
     private func waitUntilSaved(_ note: NoteController) {
@@ -30,7 +34,7 @@ final class FileTests: XCTestCase {
 
     private func opened(_ text: String) throws -> (NoteController, URL) {
         let url = try file("note.md", text)
-        let note = NoteController(editor: EditorView.make())
+        let note = NoteController(editor: EditorView.make(), delay: Self.delay)
         try note.open(url)
         return (note, url)
     }
@@ -107,7 +111,7 @@ final class FileTests: XCTestCase {
         type("x", into: note)
         try FileManager.default.removeItem(at: url)
         XCTAssertFalse(note.save())
-        XCTAssertEqual(note.status.problem, .missing)
+        XCTAssertEqual(note.status.question, .missing)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         note.keepMine()
         XCTAssertEqual(try text(url), "xone")
@@ -133,7 +137,7 @@ final class FileTests: XCTestCase {
         note.checkDisk()
         _ = try file("note.md", "third")
         note.keepMine()
-        guard case .conflict(_, isRenewed: true) = note.status.problem else { return XCTFail("\(note.status)") }
+        guard case .conflict(_, isRenewed: true) = note.status.question else { return XCTFail("\(note.status)") }
         XCTAssertEqual(try text(url), "third")
         note.keepMine()
         XCTAssertEqual(try text(url), "mine one")
@@ -157,7 +161,7 @@ final class FileTests: XCTestCase {
             let newest = try text(url)
             note.checkDisk()
             decide()
-            guard case .conflict(_, isRenewed: true) = note.status.problem else { return XCTFail("\(note.status)") }
+            guard case .conflict(_, isRenewed: true) = note.status.question else { return XCTFail("\(note.status)") }
             XCTAssertEqual(try text(url), newest)
             XCTAssertEqual(note.editor.string, "mine one")
         }
@@ -174,12 +178,61 @@ final class FileTests: XCTestCase {
         _ = try file("note.md", "base")
         note.loadTheirs()
         note.checkDisk()
-        RunLoop.main.run(until: .now + 1.3)
+        waitForAutosave()
         XCTAssertTrue(isConflict(note))
         XCTAssertEqual(try text(url), "base")
         note.loadTheirs()
         XCTAssertEqual(note.editor.string, "base")
         XCTAssertEqual(note.status, saved)
+    }
+
+    /// Whatever fails while the user is being asked, only their answer may end the question.
+    func testFailuresDoNotAnswerAConflict() throws {
+        let failures: [String: (NoteController) -> Void] = [
+            "load theirs": { $0.loadTheirs() }, "keep mine": { $0.keepMine() }, "copy": { $0.saveCopy() }, "look": { $0.checkDisk() },
+        ]
+        for (name, fail) in failures {
+            for block in ["unreadable", "missing"] where !(name == "keep mine" && block == "missing") {
+                let (note, url) = try opened("base")
+                type("mine ", into: note)
+                _ = try file("note.md", "theirs")
+                note.checkDisk()
+                _ = try file("note.md", "base")
+                note.loadTheirs()
+
+                let away = folder.appending(path: "away")
+                if block == "missing" { try FileManager.default.moveItem(at: url, to: away) } else { chmod(url.path, 0) }
+                chmod(folder.path, 0o500)
+                fail(note)
+                chmod(folder.path, 0o700)
+                if block == "missing" { try FileManager.default.moveItem(at: away, to: url) } else { chmod(url.path, 0o600) }
+
+                XCTAssertTrue(isConflict(note), "\(name), \(block)")
+                XCTAssertFalse(note.save())
+                note.checkDisk()
+                type("more ", into: note)
+                waitForAutosave()
+                XCTAssertFalse(note.save())
+                XCTAssertEqual(try text(url), "base", "\(name), \(block)")
+                note.loadTheirs()
+                XCTAssertEqual(note.editor.string, "base")
+                XCTAssertEqual(note.status, saved)
+            }
+        }
+    }
+
+    func testSavingADeletedNoteAgainSaysWhyItFailed() throws {
+        let (note, url) = try opened("one")
+        try FileManager.default.removeItem(at: url)
+        note.checkDisk()
+        XCTAssertNil(note.status.failure)
+        chmod(folder.path, 0o500)
+        note.keepMine()
+        XCTAssertNotNil(note.status.failure)
+        XCTAssertEqual(note.status.question, .missing)
+        chmod(folder.path, 0o700)
+        note.keepMine()
+        XCTAssertEqual(try text(url), "one")
     }
 
     func testAFailedSaveIsNotRepeatedByItself() throws {
@@ -189,9 +242,9 @@ final class FileTests: XCTestCase {
         XCTAssertFalse(note.save())
         chmod(url.path, 0o600)
         note.checkDisk()
-        RunLoop.main.run(until: .now + 1.3)
+        waitForAutosave()
         XCTAssertEqual(try text(url), "one")
-        guard case .failed = note.status.problem else { return XCTFail("\(note.status)") }
+        XCTAssertNotNil(note.status.failure)
         type("y", into: note)
         waitUntilSaved(note)
         XCTAssertEqual(try text(url), "xyone")
@@ -201,7 +254,7 @@ final class FileTests: XCTestCase {
         let (note, url) = try opened("one")
         try FileManager.default.removeItem(at: url)
         note.checkDisk()
-        XCTAssertEqual(note.status.problem, .missing)
+        XCTAssertEqual(note.status.question, .missing)
         chmod(folder.path, 0o500)
         XCTAssertFalse(note.saveCopy())
         XCTAssertFalse(note.save(), "the text exists nowhere else")
@@ -227,14 +280,15 @@ final class FileTests: XCTestCase {
         chmod(folder.path, 0)
         defer { chmod(folder.path, 0o700) }
         note.checkDisk()
-        guard case .failed = note.status.problem else { return XCTFail("\(note.status)") }
+        XCTAssertNotNil(note.status.failure)
+        XCTAssertNil(note.status.question)
     }
 
     func testOtherChangesOnDiskDoNotPutOffSaving() throws {
         let (note, url) = try opened("one")
         type("x", into: note)
-        for _ in 0..<5 {
-            RunLoop.main.run(until: .now + 0.3)
+        for _ in 0..<8 {
+            RunLoop.main.run(until: .now + Self.delay / 3)
             note.checkDisk()
         }
         XCTAssertEqual(try text(url), "xone")
@@ -266,7 +320,7 @@ final class FileTests: XCTestCase {
         let (note, url) = try opened("one")
         try Data([0x63, 0xE9]).write(to: url)
         note.checkDisk()
-        guard case .failed = note.status.problem else { return XCTFail("\(note.status)") }
+        XCTAssertNotNil(note.status.failure)
         XCTAssertTrue(note.save())
         XCTAssertEqual(try Data(contentsOf: url), Data([0x63, 0xE9]))
         _ = try file("note.md", "two")
@@ -280,7 +334,7 @@ final class FileTests: XCTestCase {
         note.editor.setSelectedRange(NSRange(location: 1, length: 1))
         note.editor.setMarkedText("ka", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         XCTAssertTrue(note.editor.hasMarkedText())
-        RunLoop.main.run(until: .now + 1.3)
+        waitForAutosave()
         XCTAssertEqual(try text(url), "abc")
         note.editor.insertText("か", replacementRange: NSRange(location: NSNotFound, length: 0))
         waitUntilSaved(note)
@@ -295,7 +349,7 @@ final class FileTests: XCTestCase {
         let (note, url) = try opened("a🐈b")
         note.editor.insertText("x", replacementRange: NSRange(location: 2, length: 1))
         XCTAssertFalse(note.save())
-        guard case .failed = note.status.problem else { return XCTFail("\(note.status)") }
+        XCTAssertNotNil(note.status.failure)
         XCTAssertEqual(try text(url), "a🐈b")
     }
 
@@ -314,7 +368,7 @@ final class FileTests: XCTestCase {
         type("x", into: note)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
         XCTAssertFalse(note.save())
-        guard case .failed = note.status.problem else { return XCTFail("\(note.status)") }
+        XCTAssertNotNil(note.status.failure)
         XCTAssertEqual(note.editor.string, "xone")
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
         XCTAssertTrue(note.save())

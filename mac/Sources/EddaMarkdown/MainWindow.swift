@@ -220,14 +220,19 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
 
     // MARK: Status
 
+    /// What is wrong with the document, for the user.
     private var problem: String? {
-        switch note.status.problem {
+        let question: String? = switch note.status.question {
         case nil: nil
         case .conflict(_, isRenewed: true): "Another program changed this file again in the meantime, so nothing happened yet. Your version is not saved."
         case .conflict: "Another program changed this file while you were editing it. Your version is not saved."
         case .missing: "This file was moved or deleted by another program. The text here is the last version."
-        case .failed(let message): "This file could not be \(note.status.isEdited ? "saved" : "read"). \(message)"
         }
+        let failure = note.status.failure.map {
+            question != nil ? "That did not work. \($0)" : "This file could not be \(note.status.isEdited ? "saved" : "read"). \($0)"
+        }
+        let parts = [question, failure].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     private func noteMoved() {
@@ -249,7 +254,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
             return
         }
         let copy = Banner.Action(title: "Save as a Copy") { [note] in note.saveCopy() }
-        switch note.status.problem {
+        switch note.status.question {
         case .conflict:
             noteBanner.show(problem, [
                 .init(title: "Keep Mine") { [note] in note.keepMine() },
@@ -258,7 +263,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
             ])
         case .missing:
             noteBanner.show(problem, [.init(title: "Save It Again") { [note] in note.keepMine() }])
-        default:
+        case nil:
             let retry = Banner.Action(title: "Try Again") { [note] in
                 if note.status.isEdited { note.save() } else { note.checkDisk() }
             }

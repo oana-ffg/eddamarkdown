@@ -2,21 +2,21 @@ import AppKit
 
 /// The open document: loading, saving, and noticing changes by other programs.
 final class NoteController {
-    enum Problem: Equatable {
-        /// Another program changed the file while there were unsaved edits. The user is asked about
-        /// the version with this stamp. If yet another one was found on their answer, it is renewed.
+    /// Something only the user can decide. Until then, the file is not touched.
+    enum Question: Equatable {
+        /// Another program changed the file while there were unsaved edits. This is about the
+        /// version with this stamp. If yet another one was found on the answer, it is renewed.
         case conflict(UInt64, isRenewed: Bool)
         /// Another program deleted or moved the file.
         case missing
-        /// The last read or save did not work.
-        case failed(String)
     }
 
     struct Status: Equatable {
         var isEdited = false
-        /// Whether the version that the text is based on is gone from the disk.
-        var isMissing = false
-        var problem: Problem?
+        /// Stays until the user answers or nothing is left to decide, whatever fails meanwhile.
+        var question: Question?
+        /// Why the last attempt to read or save did not work.
+        var failure: String?
     }
 
     let editor: EditorView
@@ -31,23 +31,17 @@ final class NoteController {
     private var bom = false
     private var stamp: UInt64 = 0
     private var timer: Timer?
-    private static let delay: TimeInterval = 1
+    /// How long after the last edit the document is saved.
+    private let delay: TimeInterval
 
-    init(editor: EditorView) {
+    init(editor: EditorView, delay: TimeInterval = 1) {
         self.editor = editor
+        self.delay = delay
         editor.onEdit = { [weak self] in self?.edited() }
     }
 
     /// Whether the text in the window exists nowhere else.
-    var hasUnsavedText: Bool { status.isEdited || status.isMissing }
-
-    /// Problems that only the user can solve.
-    private var needsDecision: Bool {
-        switch status.problem {
-        case .conflict, .missing: true
-        case .failed, nil: false
-        }
-    }
+    var hasUnsavedText: Bool { status.isEdited || status.question == .missing }
 
     /// Shows another document. The caller has made sure that nothing unsaved is lost.
     func open(_ url: URL) throws {
@@ -76,7 +70,7 @@ final class NoteController {
 
     private func edited() {
         status.isEdited = true
-        guard !needsDecision else { return }
+        guard status.question == nil else { return }
         stopTimer()
         startTimer()
     }
@@ -89,7 +83,7 @@ final class NoteController {
     /// Leaves a running timer alone. Only the user's edits put off saving.
     private func startTimer() {
         guard timer == nil else { return }
-        timer = .scheduledTimer(withTimeInterval: Self.delay, repeats: false) { [weak self] _ in self?.catchUp() }
+        timer = .scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in self?.catchUp() }
     }
 
     /// Does what an edit or a change on disk left to do.
@@ -97,7 +91,7 @@ final class NoteController {
         timer = nil
         // Half-typed characters of an input method are not text yet.
         if editor.hasMarkedText() { return startTimer() }
-        if status.isEdited, !needsDecision { save() } else { checkDisk() }
+        if status.isEdited, status.question == nil { save() } else { checkDisk() }
     }
 
     /// Saves unsaved edits. Returns whether the document can go away without losing text.
@@ -105,35 +99,29 @@ final class NoteController {
     func save() -> Bool {
         editor.finishComposing()
         stopTimer()
-        if status.isEdited, !needsDecision { write(replacing: stamp) }
+        if status.isEdited, status.question == nil { write(replacing: stamp) }
         return !hasUnsavedText
     }
 
     private func write(replacing expected: UInt64?) {
         guard let url else { return }
+        let isAnswer = status.question != nil
         do {
             stamp = try FileContent.write(editor.text, bom: bom, to: url, replacing: expected)
             status = Status()
         } catch FileFailure.changed {
-            // A conflict that was already shown is not the one found now.
-            let isAnswer = needsDecision
-            status.problem = nil
+            // The question was answered. If there is another one now, it is about another version.
+            status.question = nil
             compare(isAnswer: isAnswer)
         } catch FileFailure.rescued(let message) {
-            status.problem = nil
+            status.question = nil
             compare(isAnswer: true)
             onRescue(message)
+        } catch FileFailure.missing(let message) {
+            if status.question == .missing { status.failure = message }
+            status.question = .missing
         } catch {
-            fail(error)
-        }
-    }
-
-    private func fail(_ error: Error) {
-        if case FileFailure.missing = error {
-            status.isMissing = true
-            status.problem = .missing
-        } else {
-            status.problem = .failed(error.localizedDescription)
+            status.failure = error.localizedDescription
         }
     }
 
@@ -150,22 +138,21 @@ final class NoteController {
             let disk = try FileContent(reading: url)
             if !status.isEdited || (disk.text as NSString).isEqual(editor.text) {
                 take(disk)
-            } else if case .conflict(disk.stamp, _) = status.problem {
-                // The user is being asked about exactly this version.
+            } else if case .conflict = status.question {
+                // Stays about the version the user is being asked about, whatever is on disk now.
+                status.failure = nil
             } else if disk.stamp == stamp {
-                status.isMissing = false
-                if needsDecision { status.problem = nil }
+                status.question = nil
                 // A failed save is not tried again here. It changes the folder itself, so it would never end.
-                if status.problem == nil { startTimer() }
-            } else if case .conflict = status.problem {
-                // The question on the screen stays about the version it was asked for.
+                if status.failure == nil { startTimer() }
             } else {
                 stopTimer()
-                status.isMissing = false
-                status.problem = .conflict(disk.stamp, isRenewed: isAnswer)
+                status = Status(isEdited: true, question: .conflict(disk.stamp, isRenewed: isAnswer))
             }
+        } catch FileFailure.missing {
+            if status.question == nil { status.question = .missing }
         } catch {
-            fail(error)
+            status.failure = error.localizedDescription
         }
     }
 
@@ -190,26 +177,26 @@ final class NoteController {
         editor.finishComposing()
         // Also without edits, this text is what the user wants now.
         status.isEdited = true
-        switch status.problem {
+        switch status.question {
         case .conflict(let theirs, _): write(replacing: theirs)
         case .missing: write(replacing: nil)
-        case .failed, nil: break
+        case nil: break
         }
     }
 
     /// Shows the version the user was asked about. Anything newer is a new conflict.
     func loadTheirs() {
-        guard let url, case .conflict(let theirs, _) = status.problem else { return }
+        guard let url, case .conflict(let theirs, _) = status.question else { return }
         editor.finishComposing()
         do {
             let disk = try FileContent(reading: url)
             if disk.stamp == theirs {
                 take(disk)
             } else {
-                status.problem = .conflict(disk.stamp, isRenewed: true)
+                status = Status(isEdited: true, question: .conflict(disk.stamp, isRenewed: true))
             }
         } catch {
-            fail(error)
+            status.failure = error.localizedDescription
         }
     }
 
@@ -225,7 +212,7 @@ final class NoteController {
         do {
             stamp = try FileContent.write(editor.text, bom: bom, to: copy, replacing: nil)
         } catch {
-            status.problem = .failed(error.localizedDescription)
+            status.failure = error.localizedDescription
             return false
         }
         stopTimer()
