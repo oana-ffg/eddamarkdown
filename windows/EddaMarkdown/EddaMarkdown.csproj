@@ -5,13 +5,17 @@
     <Copyright>Copyright (c) 2026 EddaMarkdown contributors</Copyright>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon Condition="Exists('../../assets/AppIcon.ico')">../../assets/AppIcon.ico</ApplicationIcon>
+    <ApplicationIcon>../../assets/AppIcon.ico</ApplicationIcon>
+    <!-- Both apps trust the same key. -->
+    <UpdateKey>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../../mac/Info.plist')), 'SUPublicEDKey&lt;/key&gt;&lt;string&gt;([^&lt;]+)').Groups[1].Value)</UpdateKey>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
+    <Reference Include="System.Net.Http" />
     <Reference Include="System.Runtime.Serialization" />
+    <AssemblyMetadata Include="UpdateKey" Value="$(UpdateKey)" />
     <InternalsVisibleTo Include="EddaMarkdown.Tests" />
     <None Include="../../LICENSE;../../THIRD_PARTY_NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

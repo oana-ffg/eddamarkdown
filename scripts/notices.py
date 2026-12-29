@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "THIRD_PARTY_NOTICES.txt"
 PLATFORMS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"]
 # Notices for components that Cargo does not know about.
-OTHERS = sorted((ROOT / "windows" / "licenses").glob("*.txt"))
+OTHERS = sorted(ROOT.glob("*/licenses/*.txt"))
 
 
 def shipped_crates():

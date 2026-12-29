@@ -2,6 +2,8 @@
 mod document;
 mod ffi;
 mod markdown;
+#[cfg(windows)]
+mod signature;
 
 pub use document::{Document, FileError, read, write};
 pub use markdown::{Analysis, Kind, Span, analyze};

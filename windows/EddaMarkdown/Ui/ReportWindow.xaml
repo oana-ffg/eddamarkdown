@@ -1,0 +1,24 @@
+<Window x:Class="EddaMarkdown.Ui.ReportWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:ClassModifier="internal"
+        Title="Report Issue" Width="540" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource Background}" Foreground="{DynamicResource Text}" FontSize="13"
+        TextOptions.TextFormattingMode="Display">
+  <StackPanel Margin="20">
+    <TextBlock Text="What went wrong, or what is missing?" />
+    <TextBox x:Name="ReportBox" Height="140" Margin="0,8,0,0" AcceptsReturn="True" TextWrapping="Wrap"
+             VerticalContentAlignment="Stretch"
+             VerticalScrollBarVisibility="Auto" AutomationProperties.Name="What went wrong, or what is missing?" />
+    <TextBlock Margin="0,16,0,0" Text="Email address, if you want an answer" />
+    <TextBox x:Name="ReplyBox" Margin="0,8,0,0" MaxLength="254" AutomationProperties.Name="Email address, if you want an answer" />
+    <TextBlock x:Name="Contents" Margin="0,16,0,0" Foreground="{DynamicResource Muted}" TextWrapping="Wrap" />
+    <TextBlock x:Name="Status" Margin="0,16,0,0" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+    <DockPanel Margin="0,20,0,0">
+      <Button x:Name="SendButton" DockPanel.Dock="Right" Margin="8,0,0,0" Content="Send" />
+      <Button x:Name="CloseButton" DockPanel.Dock="Right" HorizontalAlignment="Right" Content="Cancel" IsCancel="True" />
+      <Button x:Name="GitHubButton" HorizontalAlignment="Left" Content="Use GitHub Instead" />
+    </DockPanel>
+  </StackPanel>
+</Window>

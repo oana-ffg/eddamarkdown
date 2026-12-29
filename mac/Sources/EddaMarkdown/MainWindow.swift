@@ -281,7 +281,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate {
     }
 
     /// Shows a message until the user dismisses it.
-    private func warn(_ message: String) {
+    func warn(_ message: String) {
         if !warnings.contains(message) { warnings.append(message) }
         appBanner.show(warnings.joined(separator: "\n"), [.init(title: "Dismiss") { [weak self] in
             self?.warnings = []

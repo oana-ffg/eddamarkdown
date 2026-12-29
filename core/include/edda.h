@@ -56,3 +56,7 @@ int32_t edda_read(const char *path, EddaDocument *out, EddaText *error);
 int32_t edda_write(const char *path, const uint16_t *text, size_t length, bool bom,
                    const uint64_t *expected, uint64_t *stamp, EddaText *error);
 void edda_text_free(EddaText text);
+#ifdef _WIN32
+// Whether the owner of this Ed25519 key signed exactly these bytes. No pointer may be NULL.
+bool edda_is_signed(const uint8_t *data, size_t length, const uint8_t signature[64], const uint8_t key[32]);
+#endif

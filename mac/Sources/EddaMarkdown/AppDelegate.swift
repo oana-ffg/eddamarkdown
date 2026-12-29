@@ -3,7 +3,9 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = SettingsStore()
     private lazy var main = MainWindow(settings: settings)
+    private lazy var updates = Updates(settings: settings) { [main] in main.warn($0) }
     private var settingsWindow: SettingsWindow?
+    private var reportWindow: ReportWindow?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = makeMenu()
@@ -11,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         main.showWindow(nil)
+        updates.start()
     }
 
     /// Files open, and folders join the sidebar.
@@ -36,9 +39,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 
     @objc private func showSettings() {
-        let window = settingsWindow ?? SettingsWindow(settings: settings) { [main] in main.chooseFolder(nil) }
+        let window = settingsWindow ?? SettingsWindow(settings: settings, updates: updates) { [main] in main.chooseFolder(nil) }
         settingsWindow = window
         window.refresh()
+        window.showWindow(nil)
+    }
+
+    @objc private func checkForUpdates() { updates.check() }
+
+    @objc func showReport() {
+        // A report that was sent is done, and closing the window discards it.
+        let window = if let reportWindow, reportWindow.window!.isVisible { reportWindow } else { ReportWindow() }
+        reportWindow = window
         window.showWindow(nil)
     }
 
@@ -72,7 +84,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let separator = NSMenuItem.separator
 
         _ = menu("EddaMarkdown", [
-            item("About EddaMarkdown", #selector(NSApplication.orderFrontStandardAboutPanel(_:))), separator(),
+            item("About EddaMarkdown", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            item("Check for Updates…", #selector(checkForUpdates)), separator(),
             item("Settings…", #selector(showSettings), ","), separator(),
             item("Hide EddaMarkdown", #selector(NSApplication.hide), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications), "h", [.command, .option]),
@@ -112,7 +125,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.windowsMenu = menu("Window", [
             item("Minimize", #selector(NSWindow.performMiniaturize), "m"), item("Zoom", #selector(NSWindow.performZoom)),
         ])
-        NSApp.helpMenu = menu("Help", [item("EddaMarkdown on GitHub", #selector(showWebsite))])
+        NSApp.helpMenu = menu("Help", [
+            item("Report Issue…", #selector(showReport)), item("EddaMarkdown on GitHub", #selector(showWebsite)),
+        ])
         return bar
     }
 }

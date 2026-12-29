@@ -95,6 +95,19 @@ internal static unsafe class EddaCore
         return stamp;
     }
 
+    /// <summary>Whether the owner of this Ed25519 key signed exactly these bytes.</summary>
+    public static bool IsSigned(byte[] data, byte[] signature, byte[] key)
+    {
+        if (data.Length == 0 || signature.Length != 64 || key.Length != 32)
+        {
+            return false;
+        }
+        fixed (byte* bytes = data, mark = signature, owner = key)
+        {
+            return edda_is_signed(bytes, (UIntPtr)data.Length, mark, owner);
+        }
+    }
+
     private static void Check(FileStatus status, NativeText error)
     {
         if (status != FileStatus.Ok)
@@ -180,4 +193,9 @@ internal static unsafe class EddaCore
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
     private static extern void edda_text_free(NativeText text);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool edda_is_signed(byte* data, UIntPtr length, byte* signature, byte* key);
 }

@@ -17,6 +17,7 @@ struct Settings: Codable, Equatable {
     var theme = Appearance.system
     var fontSize: Double = 15
     var reopenLast = true
+    var automaticUpdates = true
     var lastFile: String?
 
     init() {}
@@ -28,6 +29,7 @@ struct Settings: Codable, Equatable {
         theme = try values.decodeIfPresent(Appearance.self, forKey: .theme) ?? theme
         fontSize = min(40, max(9, try values.decodeIfPresent(Double.self, forKey: .fontSize) ?? fontSize))
         reopenLast = try values.decodeIfPresent(Bool.self, forKey: .reopenLast) ?? reopenLast
+        automaticUpdates = try values.decodeIfPresent(Bool.self, forKey: .automaticUpdates) ?? automaticUpdates
         lastFile = try values.decodeIfPresent(String.self, forKey: .lastFile)
     }
 }

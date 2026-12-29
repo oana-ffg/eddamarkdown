@@ -30,6 +30,9 @@ internal sealed class Settings
     [DataMember(Name = "lastFile", Order = 4, EmitDefaultValue = false)]
     public string? LastFile { get; set; }
 
+    [DataMember(Name = "automaticUpdates", Order = 5)]
+    public bool AutomaticUpdates { get; set; }
+
     public ThemeChoice Theme
     {
         get => (ThemeChoice)Enum.Parse(typeof(ThemeChoice), ThemeName, ignoreCase: true);
@@ -81,6 +84,7 @@ internal sealed class Settings
         Theme = ThemeChoice.System;
         FontSize = 15;
         ReopenLast = true;
+        AutomaticUpdates = true;
     }
 }
 

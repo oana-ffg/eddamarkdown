@@ -607,12 +607,14 @@ public class FileTests
         var store = new SettingsStore(path);
         Assert.AreEqual(15, store.Current.FontSize);
         Assert.IsTrue(store.Current.ReopenLast);
+        Assert.IsTrue(store.Current.AutomaticUpdates);
         store.Update(settings =>
         {
             settings.Folders.Add(@"D:\Nøtes 🐈");
             settings.Theme = ThemeChoice.Dark;
             settings.FontSize = 100;
             settings.ReopenLast = false;
+            settings.AutomaticUpdates = false;
         });
         store.RememberFile(@"D:\Nøtes 🐈\a.md");
 
@@ -621,6 +623,7 @@ public class FileTests
         Assert.AreEqual(ThemeChoice.Dark, settings.Theme);
         Assert.AreEqual(Settings.LargestFont, settings.FontSize);
         Assert.IsFalse(settings.ReopenLast);
+        Assert.IsFalse(settings.AutomaticUpdates);
         Assert.AreEqual(@"D:\Nøtes 🐈\a.md", settings.LastFile);
         StringAssert.Contains(File.ReadAllText(path), "\"theme\": \"dark\"");
     }
@@ -633,6 +636,7 @@ public class FileTests
         Assert.AreEqual(ThemeChoice.System, settings.Theme);
         Assert.AreEqual(15, settings.FontSize);
         Assert.IsTrue(settings.ReopenLast);
+        Assert.IsTrue(settings.AutomaticUpdates);
     }
 
     [TestMethod]

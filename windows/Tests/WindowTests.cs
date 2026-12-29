@@ -1,11 +1,13 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Threading;
 using EddaMarkdown.Files;
+using EddaMarkdown.Online;
 using EddaMarkdown.Ui;
 
 namespace EddaMarkdown.Tests;
@@ -337,10 +339,15 @@ public class WindowTests
                 var ending = $"{theme}.png".ToLowerInvariant();
                 window.Warn("This is what a message looks like.");
                 Save(window, $"window-{ending}");
-                var settings = new SettingsWindow(window, new SettingsStore(Path.Combine(folder.Location, ".settings", "settings.json")), () => { });
+                var settings = new SettingsWindow(window, new SettingsStore(Path.Combine(folder.Location, ".settings", "settings.json")), Updates.ForThisApp(), () => { });
                 settings.Show();
                 Save(settings, $"settings-{ending}");
                 settings.Close();
+                var report = new ReportWindow(window, new IssueReporter(new HttpClientHandler()));
+                report.Show();
+                report.ReportBox.Text = "The table in “Cat weights” is cut off.\nIt was fine before I made the window smaller.";
+                Save(report, $"report-{ending}");
+                report.Close();
                 var quickOpen = new QuickOpen(window, [folder.Location], _ => { }, _ => { });
                 quickOpen.Show();
                 UserInterface.WaitFor(() => quickOpen.Results.Items.Count > 0);
@@ -367,7 +374,7 @@ public class WindowTests
             settings.Folders.Add(folder.Location);
             settings.LastFile = note;
         });
-        var window = new MainWindow(store) { ShowActivated = false };
+        var window = new MainWindow(store, Updates.ForThisApp()) { ShowActivated = false };
         window.Show();
         try
         {

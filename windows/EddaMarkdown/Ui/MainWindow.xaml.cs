@@ -6,6 +6,7 @@ using System.Windows.Interop;
 using System.Windows.Threading;
 using EddaMarkdown.Core;
 using EddaMarkdown.Files;
+using EddaMarkdown.Online;
 
 namespace EddaMarkdown.Ui;
 
@@ -13,14 +14,15 @@ namespace EddaMarkdown.Ui;
 internal sealed partial class MainWindow : Window
 {
     private readonly SettingsStore settings;
+    private readonly Updates updates;
     private readonly DispatcherTimer autosave = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly List<string> warnings = [];
     private OpenDocument? document;
     private string? shownProblem;
 
-    public MainWindow(SettingsStore settings)
+    public MainWindow(SettingsStore settings, Updates updates)
     {
-        this.settings = settings;
+        (this.settings, this.updates) = (settings, updates);
         InitializeComponent();
         App.Theme.Follow(this);
         App.Theme.Changed += () => Editor.SetPalette(App.Theme.Palette);
@@ -50,6 +52,7 @@ internal sealed partial class MainWindow : Window
 
         settings.Changed += ApplySettings;
         settings.Failed += Warn;
+        updates.Failed += Warn;
         ApplySettings();
         if (settings.Problem is not null)
         {
@@ -165,7 +168,7 @@ internal sealed partial class MainWindow : Window
 
     private void ChangeFontSize(int step) => settings.Update(values => values.FontSize += step);
 
-    private void ShowSettings() => new SettingsWindow(this, settings, AddFolders).ShowDialog();
+    private void ShowSettings() => new SettingsWindow(this, settings, updates, AddFolders).ShowDialog();
 
     private void AddFolders()
     {

@@ -198,3 +198,19 @@ const _: () = {
     assert!(size_of::<EddaAnalysis>() == 32);
     assert!(size_of::<EddaDocument>() == 32);
 };
+
+/// # Safety
+/// See `include/edda.h`.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn edda_is_signed(
+    data: *const u8,
+    length: usize,
+    signature: *const [u8; 64],
+    key: *const [u8; 32],
+) -> bool {
+    // SAFETY: the header has the same requirements.
+    let (data, signature, key) =
+        unsafe { (slice::from_raw_parts(data, length), &*signature, &*key) };
+    crate::signature::is_signed(data, signature, key)
+}

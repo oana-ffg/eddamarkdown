@@ -554,11 +554,12 @@ final class FileTests: XCTestCase {
     func testSettingsSurviveAndBrokenOnesAreLeftAlone() throws {
         let url = folder.appending(path: "sub/settings.json")
         let store = SettingsStore(url: url)
-        store.update { $0.folders = ["/a", "/b"]; $0.theme = .dark }
+        store.update { $0.folders = ["/a", "/b"]; $0.theme = .dark; $0.automaticUpdates = false }
         XCTAssertEqual(SettingsStore(url: url).values, store.values)
 
         try Data(#"{"fontSize": 200, "unknown": 1}"#.utf8).write(to: url)
         XCTAssertEqual(SettingsStore(url: url).values.fontSize, 40)
+        XCTAssertTrue(SettingsStore(url: url).values.automaticUpdates)
 
         try Data("{ broken".utf8).write(to: url)
         let broken = SettingsStore(url: url)

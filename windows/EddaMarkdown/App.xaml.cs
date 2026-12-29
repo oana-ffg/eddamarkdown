@@ -1,16 +1,21 @@
+using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using EddaMarkdown.Files;
+using EddaMarkdown.Online;
 using EddaMarkdown.Ui;
 
 namespace EddaMarkdown;
 
 internal sealed partial class App : Application
 {
+    private readonly DispatcherTimer daily = new() { Interval = TimeSpan.FromDays(1) };
     private MainWindow? window;
+    private Updates? updates;
+    private bool isSessionEnding;
 
     public static Theme Theme => field ??= new Theme(Current.Resources);
 
@@ -27,9 +32,22 @@ internal sealed partial class App : Application
             Shutdown();
             return;
         }
-        window = new MainWindow(new SettingsStore(settingsPath));
+        var settings = new SettingsStore(settingsPath);
+        updates = Updates.ForThisApp();
+        window = new MainWindow(settings, updates);
         window.Show();
         window.OpenPaths(paths);
+        daily.Tick += (_, _) => LookForUpdate();
+        daily.Start();
+        LookForUpdate();
+
+        async void LookForUpdate()
+        {
+            if (Updates.IsInstalled && settings.Current.AutomaticUpdates)
+            {
+                await updates.Check();
+            }
+        }
     }
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
@@ -37,6 +55,25 @@ internal sealed partial class App : Application
         base.OnSessionEnding(e);
         // Windows then says that this app still has something to do.
         e.Cancel = window?.CanEndSession() == false;
+        isSessionEnding = !e.Cancel;
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        base.OnExit(e);
+        if (isSessionEnding)
+        {
+            // Windows could stop the installer halfway. The next start looks again.
+            return;
+        }
+        try
+        {
+            updates?.Install();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception)
+        {
+            MessageBox.Show(error.Message, "EddaMarkdown could not be updated", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     /// <summary>The app was started again.</summary>

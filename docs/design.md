@@ -23,6 +23,7 @@ Stored as JSON in `~/Library/Application Support/EddaMarkdown/settings.json` or 
 | `theme` | `system`, `dark` or `light` | `system` |
 | `fontSize` | Body text size, in points on macOS and in 1/96 inch on Windows | `15` |
 | `reopenLast` | Reopen the last document at startup | `true` |
+| `automaticUpdates` | Look for a new version every day, and install it | `true` |
 | `lastFile` | The last open document | none |
 
 The app edits this file through Settings (⌘, / Ctrl+,), where folders can be added, removed and reordered. A folder that is missing at startup, such as one on an unplugged drive, stays in the list and is shown as unavailable. If the file cannot be read, the app says so, leaves it untouched and runs with defaults without saving over it.
@@ -56,6 +57,22 @@ The document is always the real Markdown source. Styling never changes the text,
 - A save swaps the new version in and then checks that the version it replaced was the expected one. If not, it puts that version back, and if even that fails, it keeps that version in a `.edda-` folder and says where, until the user dismisses that message. File systems that cannot swap files, such as FAT, only get the check right before replacing.
 - On Windows, a save fails while another program has the file open for writing, and is tried again like any other failed save. The version that was swapped out is checked for this, too. macOS offers no such protection: what a program writes there through a file that it opened before a save is lost.
 - If the system loses track of changes on disk, the app looks at all expanded folders again. Folders that cannot be read or watched are reported.
+
+## Updates
+
+- Both apps look for a new version once a day, and on Windows also at startup. They download it, and install it after the user closes the app. They never restart by themselves. **Check for Updates** in Settings does the same at any time.
+- One Ed25519 key signs the updates for both, and `mac/Info.plist` has its public half. An update with a wrong signature is not installed, and the app says so. A missing connection is only mentioned in Settings on Windows, and after a check that the user asked for on macOS.
+- macOS uses [Sparkle](https://sparkle-project.org) without its services for sandboxed apps.
+- Windows has its own small updater, because the usual ones are several times the size of the app. It reads `windows.json`, which has the version and the SHA-256 of the installer, and checks its signature. When the app ends, it starts the installer with `/S`, but not while Windows shuts down. The installer waits until nothing uses the app, for 20 seconds at most, and then swaps the folder as a whole. If that fails, the old version stays, and the next start tries again.
+- A copy on Windows that did not come from the installer does not update itself.
+
+## Reports
+
+**Report Issue** sends the user's text, an optional email address, and the versions of the app and the system to a small service of the developer, which turns it into an email. The window lists exactly that. Nothing is sent without pressing Send. The service asks for a short calculation instead of an account.
+
+## Releases
+
+`scripts/release.py` builds a release of the current commit on the developer's Mac: a universal Mac app, signed and notarized, and an installer around the Windows app that CI built and tested from the same commit. The version is the one in `Cargo.toml`.
 
 ## Budgets
 

@@ -4,17 +4,20 @@ import AppKit
 final class SettingsWindow: NSWindowController, NSTableViewDataSource, NSTableViewDelegate {
     private static let rowType = NSPasteboard.PasteboardType("com.firefungames.eddamarkdown.folder")
     private let settings: SettingsStore
+    private let updates: Updates
     private let addFolder: () -> Void
     private let table = NSTableView()
+    private let automatic = NSButton(checkboxWithTitle: "Install updates automatically", target: nil, action: nil)
     private let buttons = NSSegmentedControl(
         images: [NSImage(named: NSImage.addTemplateName)!, NSImage(named: NSImage.removeTemplateName)!],
         trackingMode: .momentary, target: nil, action: nil)
 
-    init(settings: SettingsStore, addFolder: @escaping () -> Void) {
+    init(settings: SettingsStore, updates: Updates, addFolder: @escaping () -> Void) {
         self.settings = settings
+        self.updates = updates
         self.addFolder = addFolder
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 360), styleMask: [.titled, .closable],
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 440), styleMask: [.titled, .closable],
             backing: .buffered, defer: true)
         super.init(window: window)
         window.title = "Settings"
@@ -55,24 +58,36 @@ final class SettingsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
         let reopen = NSButton(checkboxWithTitle: "Reopen the last note at startup", target: self, action: #selector(reopenChanged))
         reopen.state = settings.values.reopenLast ? .on : .off
 
+        automatic.target = self
+        automatic.action = #selector(automaticChanged)
+        let check = NSButton(title: "Check for Updates…", target: self, action: #selector(checkForUpdates))
+        let report = NSButton(title: "Report Issue…", target: nil, action: #selector(AppDelegate.showReport))
+        let version = NSTextField(labelWithString: "EddaMarkdown \(IssueReporter.version)")
+
         let options = NSGridView(views: [
             [NSTextField(labelWithString: "Appearance:"), theme],
             [NSTextField(labelWithString: "Text size:"), size],
             [NSGridCell.emptyContentView, reopen],
+            [NSGridCell.emptyContentView, automatic],
         ])
         options.column(at: 0).xPlacement = .trailing
         options.rowAlignment = .firstBaseline
         let stack = NSStackView(views: [
             NSTextField(labelWithString: "Folders to open at startup (drag to reorder):"), scroll, buttons, options,
+            version, NSStackView(views: [check, report]),
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
         stack.setCustomSpacing(20, after: buttons)
+        stack.setCustomSpacing(20, after: options)
         return stack
     }
 
-    func refresh() { table.reloadData() }
+    func refresh() {
+        table.reloadData()
+        automatic.state = updates.isAutomatic ? .on : .off
+    }
 
     @objc private func pressed() {
         if buttons.selectedSegment == 0 {
@@ -94,6 +109,10 @@ final class SettingsWindow: NSWindowController, NSTableViewDataSource, NSTableVi
     @objc private func reopenChanged(_ sender: NSButton) {
         settings.update { $0.reopenLast = sender.state == .on }
     }
+
+    @objc private func automaticChanged() { updates.isAutomatic = automatic.state == .on }
+
+    @objc private func checkForUpdates() { updates.check() }
 
     func numberOfRows(in tableView: NSTableView) -> Int { settings.values.folders.count }
 
