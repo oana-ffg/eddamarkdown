@@ -79,9 +79,16 @@ final class EditorView: NSTextView, NSTextStorageDelegate {
               old.character(at: old.length - 1 - end) == new.character(at: new.length - 1 - end) { end += 1 }
         let range = NSRange(location: start, length: old.length - end - start)
         let part = new.substring(with: NSRange(location: start, length: new.length - end - start))
+        let caret = selectedRange().location
+        // `old` follows the text storage, so its length is only right before the change.
+        let shift = new.length - old.length
         textStorage?.replaceCharacters(in: range, with: part)
         undoManager?.removeAllActions()
-        updateRevealed()
+        // The text view does not always keep the caret at the same text by itself.
+        let place = caret <= start ? caret
+            : caret >= NSMaxRange(range) ? caret + shift
+            : min(caret, start + (part as NSString).length)
+        setSelectedRange(NSRange(location: place, length: 0))
     }
 
     private func replaceAll(with text: String) {
