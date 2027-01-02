@@ -1,5 +1,12 @@
 import CryptoKit
 import Foundation
+import Security
+
+enum OwnerTokenLookup: Sendable, Equatable {
+    case absent
+    case present(String)
+    case failed
+}
 
 /// A report did not arrive. The message is for the user.
 struct IssueReportFailure: LocalizedError {
@@ -12,6 +19,7 @@ struct IssueReportFailure: LocalizedError {
 @MainActor
 final class IssueReporter {
     typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
+    typealias OwnerTokenProvider = @Sendable () async -> OwnerTokenLookup
 
     static let issues = URL(string: "https://github.com/oana-ffg/eddamarkdown/issues")!
     /// The service counts UTF-16 units, too.
@@ -22,11 +30,14 @@ final class IssueReporter {
         return "macOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
     }()
     private static let service = URL(string: "https://issue-intake.firefungames.workers.dev/v1/")!
+    private static let ownerTokenService = "com.firefungames.issue-intake"
+    private static let ownerTokenAccount = "owner-token"
     private static let calculations = 0...24
 
     private struct Draft: Hashable { var message, replyTo: String }
 
     private let transport: Transport
+    private let ownerToken: OwnerTokenProvider
     private var attempts: [Draft: UUID] = [:]
     private var retryAt = Date.distantPast
 
@@ -35,10 +46,13 @@ final class IssueReporter {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpCookieStorage = nil
         let session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
-        return IssueReporter { try await session.data(for: $0) }
+        return IssueReporter(transport: { try await session.data(for: $0) }, ownerToken: { await IssueReporter.readOwnerToken() })
     }()
 
-    init(transport: @escaping Transport) { self.transport = transport }
+    init(transport: @escaping Transport, ownerToken: @escaping OwnerTokenProvider = { .absent }) {
+        self.transport = transport
+        self.ownerToken = ownerToken
+    }
 
     /// Returns when the report has arrived. Throws an `IssueReportFailure` if it has not, as far as anybody
     /// knows, or a `CancellationError` if the user does not want to wait any longer.
@@ -76,6 +90,20 @@ final class IssueReporter {
         var request = URLRequest(url: Self.service.appending(path: "reports"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if request.url?.scheme == "https",
+           request.url?.host == Self.service.host {
+            switch await ownerToken() {
+            case .absent:
+                break
+            case .present(let raw):
+                guard let token = Self.validatedToken(raw) else {
+                    throw IssueReportFailure("Could not read the local reporter token from macOS Keychain.")
+                }
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            case .failed:
+                throw IssueReportFailure("Could not read the local reporter token from macOS Keychain.")
+            }
+        }
         request.httpBody = try JSONEncoder().encode(Report(
             reportId: id.uuidString.lowercased(), challengeToken: challenge.token, challengeNonce: nonce,
             appVersion: Self.version, os: Self.system, message: draft.message,
@@ -104,6 +132,7 @@ final class IssueReporter {
     private func refusal(_ answer: URLResponse, _ code: String?) -> IssueReportFailure {
         switch ((answer as! HTTPURLResponse).statusCode, code) {
         case (400, _): .init("The service did not accept the report. Is the email address right?")
+        case (401, _): .init("The local reporter token was rejected by the service.")
         case (_, "duplicate_report"): .init("The same report was sent a short time ago, so this one was not sent.")
         case (_, "rate_limited"): .init("The service got too many reports. \(tryAgain)")
         case (_, "report_pending"): .init("The service is still delivering this report. \(tryAgain)")
@@ -129,6 +158,52 @@ final class IssueReporter {
             if (0..<challenge.difficulty).allSatisfy({ digest[$0 / 8] & (0x80 >> UInt8($0 % 8)) == 0 }) { return String(number) }
         }
         fatalError("The numbers do not end")
+    }
+
+    nonisolated static func validatedToken(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .newlines)
+        guard !trimmed.isEmpty,
+              trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7E }) else { return nil }
+        return trimmed
+    }
+
+    private nonisolated static func readOwnerToken() async -> OwnerTokenLookup {
+        await Task.detached(priority: .utility) { readOwnerTokenSync() }.value
+    }
+
+    private nonisolated static func readOwnerTokenSync() -> OwnerTokenLookup {
+        let existsQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: ownerTokenService,
+            kSecAttrAccount as String: ownerTokenAccount,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var attrOut: CFTypeRef?
+        let existsStatus = SecItemCopyMatching(existsQuery as CFDictionary, &attrOut)
+        if existsStatus == errSecItemNotFound { return .absent }
+        guard existsStatus == errSecSuccess else { return .failed }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.arguments = ["find-generic-password", "-s", ownerTokenService, "-a", ownerTokenAccount, "-w"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in done.signal() }
+        do { try process.run() } catch { return .failed }
+        if done.wait(timeout: .now() + .seconds(3)) == .timedOut {
+            process.terminate()
+            return .failed
+        }
+        if process.terminationStatus == 44 { return .absent }
+        guard process.terminationStatus == 0,
+              let text = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8),
+              let token = validatedToken(text) else {
+            return .failed
+        }
+        return .present(token)
     }
 
     private struct Challenge: Decodable {

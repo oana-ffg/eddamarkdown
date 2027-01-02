@@ -124,6 +124,41 @@ final class OnlineTests: XCTestCase {
         await assertRefused("text", "no connection")
     }
 
+    func testAttachesOwnerBearerTokenOnlyToReportPostAndSurfacesUnauthorized() async throws {
+        var seen: [URLRequest] = []
+        answers = [nil]
+        let authed = IssueReporter(
+            transport: { [unowned self] request in
+                seen.append(request)
+                return try answer(request)
+            },
+            ownerToken: { .present("edda_owner_token\n") }
+        )
+        try await authed.send("owner note", replyTo: "")
+        XCTAssertEqual(seen.count, 2)
+        XCTAssertNil(seen[0].value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(seen[1].value(forHTTPHeaderField: "Authorization"), "Bearer edda_owner_token")
+
+        answers = [problem("unauthorized", 401)]
+        reporter = IssueReporter(
+            transport: { [unowned self] request in try answer(request) },
+            ownerToken: { .present("revoked_token") }
+        )
+        await assertRefused("text", "reporter token was rejected")
+
+        var credFailSeen: [URLRequest] = []
+        reporter = IssueReporter(
+            transport: { [unowned self] request in
+                credFailSeen.append(request)
+                return try answer(request)
+            },
+            ownerToken: { .failed }
+        )
+        await assertRefused("text", "macOS Keychain")
+        XCTAssertEqual(credFailSeen.map(\.httpMethod), ["GET"])
+        XCTAssertNil(IssueReporter.validatedToken("bad token"))
+    }
+
     func testClosingTheWindowStopsTheCalculation() async {
         challenge = #"{"token":"t","difficulty":24}"#
         let sending = Task { try await reporter.send("text", replyTo: "") }

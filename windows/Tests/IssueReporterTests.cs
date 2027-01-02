@@ -166,6 +166,39 @@ public class IssueReporterTests
         await Assert.ThrowsAsync<OperationCanceledException>(() => hard.Send("text", "", closing.Token));
     }
 
+    [TestMethod]
+    public async Task AttachesOwnerBearerTokenOnlyToReportPostAndSurfacesUnauthorized()
+    {
+        var authHeaders = new List<string?>();
+        var authed = new IssueReporter(new StubServer((request, body) =>
+        {
+            authHeaders.Add(request.Headers.Authorization?.ToString());
+            return request.Method == HttpMethod.Get
+                ? Json("{\"token\":\"t\",\"difficulty\":0}")
+                : Receipt(Field(body, "reportId"));
+        }), () => OwnerTokenLookup.Present("edda_win_token\r\n"));
+        await authed.Send("text", "", CancellationToken.None);
+        CollectionAssert.AreEqual(new string?[] { null, "Bearer edda_win_token" }, authHeaders);
+
+        var rejected = new IssueReporter(new StubServer((request, _) =>
+            request.Method == HttpMethod.Get
+                ? Json("{\"token\":\"t\",\"difficulty\":0}")
+                : Problem("unauthorized", HttpStatusCode.Unauthorized)), () => OwnerTokenLookup.Present("revoked"));
+        var error = await Assert.ThrowsExactlyAsync<IssueReportException>(() => rejected.Send("text", "", CancellationToken.None));
+        StringAssert.Contains(error.Message, "reporter token was rejected");
+
+        var postedOnFailure = false;
+        var credFail = new IssueReporter(new StubServer((request, _) =>
+        {
+            if (request.Method == HttpMethod.Post) postedOnFailure = true;
+            return Json("{\"token\":\"t\",\"difficulty\":0}");
+        }), () => OwnerTokenLookup.Failed);
+        var credError = await Assert.ThrowsExactlyAsync<IssueReportException>(() => credFail.Send("text", "", CancellationToken.None));
+        StringAssert.Contains(credError.Message, "Windows Credential Manager");
+        Assert.IsFalse(postedOnFailure);
+        Assert.IsNull(IssueReporter.ValidateOwnerToken("bad token"));
+    }
+
     private async Task Refused(string message, string expected)
     {
         var error = await Assert.ThrowsExactlyAsync<IssueReportException>(() => reporter.Send(message, "", CancellationToken.None));

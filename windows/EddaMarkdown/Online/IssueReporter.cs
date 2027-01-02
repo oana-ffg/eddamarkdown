@@ -12,11 +12,22 @@ namespace EddaMarkdown.Online;
 /// <summary>A report did not arrive. The message is for the user.</summary>
 internal sealed class IssueReportException(string message) : Exception(message);
 
+internal enum OwnerTokenStatus { Absent, Present, Failed }
+
+internal readonly struct OwnerTokenLookup(OwnerTokenStatus status, string? token = null)
+{
+    public OwnerTokenStatus Status { get; } = status;
+    public string? Token { get; } = token;
+    public static OwnerTokenLookup Absent { get; } = new(OwnerTokenStatus.Absent);
+    public static OwnerTokenLookup Failed { get; } = new(OwnerTokenStatus.Failed);
+    public static OwnerTokenLookup Present(string token) => new(OwnerTokenStatus.Present, token);
+}
+
 /// <summary>
 /// Sends what the user wrote to the developer, through a service that turns it into an email. It asks for a
 /// small calculation first, which keeps spam away without an account.
 /// </summary>
-internal sealed class IssueReporter(HttpMessageHandler handler)
+internal sealed class IssueReporter(HttpMessageHandler handler, Func<OwnerTokenLookup>? ownerToken = null)
 {
     public const string Issues = "https://github.com/oana-ffg/eddamarkdown/issues";
     public const int LongestMessage = 4000;
@@ -28,7 +39,9 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
     private DateTime retryAt;
 
     /// <summary>For the whole app, because a report that is sent again needs to be recognized.</summary>
-    public static IssueReporter Shared { get; } = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+    public static IssueReporter Shared { get; } = new(
+        new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false },
+        ReadWindowsOwnerToken);
 
     public static string Version { get; } = typeof(IssueReporter).Assembly.GetName().Version.ToString(3);
 
@@ -85,18 +98,38 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
             throw new SerializationException("The calculation is not possible.");
         }
         var nonce = await Task.Run(() => Solve(challenge.Token, challenge.Difficulty, cancel), cancel);
-        using var body = new ByteArrayContent(Json.Write(new Report
+        using var request = new HttpRequestMessage(HttpMethod.Post, Service + "reports")
         {
-            Id = id.ToString(),
-            Token = challenge.Token,
-            Nonce = nonce,
-            Version = Version,
-            System = System,
-            Message = message,
-            ReplyTo = replyTo.Length == 0 ? null : replyTo,
-        }));
-        body.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var answer = await client.PostAsync(Service + "reports", body, cancel);
+            Content = new ByteArrayContent(Json.Write(new Report
+            {
+                Id = id.ToString(),
+                Token = challenge.Token,
+                Nonce = nonce,
+                Version = Version,
+                System = System,
+                Message = message,
+                ReplyTo = replyTo.Length == 0 ? null : replyTo,
+            }))
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        if (ownerToken is not null)
+        {
+            var lookup = ownerToken();
+            if (lookup.Status == OwnerTokenStatus.Failed)
+            {
+                throw new IssueReportException("Could not read the local reporter token from Windows Credential Manager.");
+            }
+            if (lookup.Status == OwnerTokenStatus.Present)
+            {
+                var owner = ValidateOwnerToken(lookup.Token);
+                if (owner is null)
+                {
+                    throw new IssueReportException("Could not read the local reporter token from Windows Credential Manager.");
+                }
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", owner);
+            }
+        }
+        using var answer = await client.SendAsync(request, cancel);
         ReadPause(answer);
         if (answer.IsSuccessStatusCode)
         {
@@ -118,6 +151,7 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
     private IssueReportException Refusal(HttpResponseMessage answer, string? code) => (answer.StatusCode, code) switch
     {
         (HttpStatusCode.BadRequest, _) => new("The service did not accept the report. Is the email address right?"),
+        (HttpStatusCode.Unauthorized, _) => new("The local reporter token was rejected by the service."),
         (_, "duplicate_report") => new("The same report was sent a short time ago, so this one was not sent."),
         (_, "rate_limited") => new($"The service got too many reports. {TryAgain()}"),
         (_, "report_pending") => new($"The service is still delivering this report. {TryAgain()}"),
@@ -150,6 +184,77 @@ internal sealed class IssueReporter(HttpMessageHandler handler)
             }
         }
     }
+
+    internal static string? ValidateOwnerToken(string? raw)
+    {
+        if (raw is null || raw.Length == 0) return null;
+        var trimmed = raw.TrimEnd('\r', '\n');
+        if (trimmed.Length == 0) return null;
+        foreach (var ch in trimmed)
+        {
+            if (ch < 0x21 || ch > 0x7E) return null;
+        }
+        return trimmed;
+    }
+
+    private static OwnerTokenLookup ReadWindowsOwnerToken()
+    {
+        const int ErrorNotFound = 1168;
+        if (!CredRead("com.firefungames.issue-intake", 1, 0, out var pointer))
+        {
+            return Marshal.GetLastWin32Error() == ErrorNotFound
+                ? OwnerTokenLookup.Absent
+                : OwnerTokenLookup.Failed;
+        }
+        try
+        {
+            var credential = Marshal.PtrToStructure<NativeCredential>(pointer);
+            if (credential.CredentialBlob == IntPtr.Zero || credential.CredentialBlobSize == 0 || credential.CredentialBlobSize > 4096)
+                return OwnerTokenLookup.Failed;
+            var bytes = new byte[credential.CredentialBlobSize];
+            try
+            {
+                Marshal.Copy(credential.CredentialBlob, bytes, 0, bytes.Length);
+                if (bytes.Length % 2 == 0)
+                {
+                    var utf16 = ValidateOwnerToken(Encoding.Unicode.GetString(bytes));
+                    if (utf16 is not null) return OwnerTokenLookup.Present(utf16);
+                }
+                if (Array.IndexOf(bytes, (byte)0) < 0)
+                {
+                    var utf8 = ValidateOwnerToken(Encoding.UTF8.GetString(bytes));
+                    if (utf8 is not null) return OwnerTokenLookup.Present(utf8);
+                }
+                return OwnerTokenLookup.Failed;
+            }
+            finally { Array.Clear(bytes, 0, bytes.Length); }
+        }
+        finally { CredFree(pointer); }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct NativeCredential
+    {
+        public uint Flags;
+        public uint Type;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? TargetName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? Comment;
+        public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;
+        public uint CredentialBlobSize;
+        public IntPtr CredentialBlob;
+        public uint Persist;
+        public uint AttributeCount;
+        public IntPtr Attributes;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? TargetAlias;
+        [MarshalAs(UnmanagedType.LPWStr)] public string? UserName;
+    }
+
+    [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CredRead(string target, uint type, uint flags, out IntPtr credential);
+
+    [DllImport("advapi32.dll", EntryPoint = "CredFree")]
+    private static extern void CredFree(IntPtr credential);
 
     [DataContract]
     private sealed class Challenge
